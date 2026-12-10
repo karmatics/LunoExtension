@@ -1,0 +1,25 @@
+{
+  "name": "LunoExtension",
+  "version": "1.0.0",
+  "description": "Unified Chrome MV3 Extension: Lattice Inline Dictation, Visual Target Pin, Site Scraper (SiteBridge), Aardvark Inspector, QuoraToys Studio & Luno Teleport",
+  "type": "luno-chrome-extension",
+  "stageDir": "vendor",
+  "stageMap": [
+    { "from": "Library/DictationLattice.js", "to": "vendor/dictation/DictationLattice.js" },
+    { "from": "Library/DictationPolicy.js", "to": "vendor/dictation/DictationPolicy.js" },
+    { "from": "Library/DictationVoiceEditor.js", "to": "vendor/dictation/DictationVoiceEditor.js" },
+    { "from": "Library/DictationEngineAdapter.js", "to": "vendor/dictation/DictationEngineAdapter.js" },
+    { "from": "Library/LatticeOverlaySvg.js", "to": "vendor/dictation/LatticeOverlaySvg.js" },
+    { "from": "Library/LatticeSurface.js", "to": "vendor/dictation/LatticeSurface.js" },
+    { "from": "Library/DictationTimelineDrawer.js", "to": "vendor/dictation/DictationTimelineDrawer.js" },
+    { "from": "Library/DomBasics.js", "to": "vendor/lib/DomBasics.js" },
+    { "from": "Library/UITools.js", "to": "vendor/lib/UITools.js" },
+    { "from": "Library/WindowMessenger.js", "to": "vendor/lib/WindowMessenger.js" },
+    { "from": "Luno/teleport/LunoTeleportAgentSrc.js", "to": "vendor/teleport/LunoTeleportAgentSrc.js" },
+    { "from": "QuoraToys/js/QuoraMinimalStudio.js", "to": "vendor/studio/QuoraMinimalStudio.js", "optional": true },
+    { "from": "QuoraToys/js/MinimalStudioMatting.js", "to": "vendor/studio/MinimalStudioMatting.js", "optional": true },
+    { "from": "QuoraToys/js/MinimalStudioVector.js", "to": "vendor/studio/MinimalStudioVector.js", "optional": true },
+    { "from": "QuoraToys/js/StudioGeometry.js", "to": "vendor/studio/StudioGeometry.js", "optional": true },
+    { "from": "QuoraToys/js/StudioKeyRouter.js", "to": "vendor/studio/StudioKeyRouter.js", "optional": true }
+  ]
+}

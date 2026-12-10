@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Luno Dictation &amp; Power Tools</title>
+  <style>
+    body { margin: 0; padding: 12px; width: 256px; background: #070a13; color: #f1f5f9; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    h1 { margin: 0 0 10px; font-size: 13px; color: #00f2fe; letter-spacing: 0.04em; }
+    .stack { display: flex; flex-direction: column; gap: 7px; }
+    button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border-radius: 7px; border: 1px solid #30363d; background: #111827; color: #e2e8f0; font: inherit; font-size: 11.5px; font-weight: 700; cursor: pointer; text-align: left; }
+    button:hover { border-color: #00f2fe; background: #17253a; color: #fff; }
+    button.pri { background: #0d2818; border-color: #238636; color: #3fb950; }
+    button.cyan { background: #003847; border-color: #00f2fe66; color: #00f2fe; }
+    #status { margin-top: 9px; font-size: 10.5px; color: #94a3b8; min-height: 16px; }
+  </style>
+</head>
+<body>
+  <h1>🌙 Luno Dictation &amp; Tools</h1>
+  <div class="stack">
+    <button id="btn-dictate" class="pri">🎙️ Lattice Dictate (Alt+Shift+D)</button>
+    <button id="btn-pin" class="cyan">🎯 Drop Target Pin on Field</button>
+    <button id="btn-scrape">🔬 Scrape Site Structure for LLM</button>
+  </div>
+  <div id="status">Ready</div>
+  <script src="popup.js"></script>
+</body>
+</html>
