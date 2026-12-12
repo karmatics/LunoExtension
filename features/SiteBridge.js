@@ -1,5 +1,6 @@
 var SiteBridge = globalThis.SiteBridge = class SiteBridge {
-  static VERSION = '2.0.0';
+
+  static VERSION = '2.2.0';
   static DEFAULT_LUNO_URL = 'http://localhost:8080/Luno/';
   static _instance = null;
 
@@ -59,99 +60,163 @@ var SiteBridge = globalThis.SiteBridge = class SiteBridge {
   }
 
   start() {
-    if (this._started) return;
-    this._started = true;
-    window.addEventListener('message', async (ev) => {
-      const msg = ev.data;
-      if (!msg || typeof msg !== 'object') return;
-      if (msg.type === 'LUNO_SITE_RPC' || msg.type === 'QUORA_BRIDGE_RPC') {
-        const res = await this._handleRpc(msg);
+      if (this._started) return;
+      this._started = true;
+
+      const isContextValid = () => {
         try {
-          ev.source?.postMessage({ type: msg.type + '_RES', id: msg.id, ...res }, '*');
-        } catch (_) {}
-        return;
-      }
-      if (ev.source === window && msg.type === 'LUNO_EXT_RPC_REQ' && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-        const requestId = msg.requestId || ('rpc_' + Date.now());
-        chrome.runtime.sendMessage({
-          action: 'LUNO_TAB_RPC',
-          tabId: msg.tabId || null,
-          urlMatch: msg.urlMatch || null,
-          op: msg.op,
-          args: msg.args || {}
-        }, (resp) => {
-          const err = chrome.runtime.lastError ? chrome.runtime.lastError.message : null;
-          window.postMessage({
-            type: 'LUNO_EXT_RPC_RES',
-            requestId,
-            ...(err ? { ok: false, error: err } : (resp || { ok: false, error: 'No response' }))
-          }, '*');
-        });
-      }
-    });
-    if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
-      chrome.runtime.onMessage.addListener((req, _sender, sendResponse) => {
-        if (req && req.action === 'scrapeSiteStructure') {
-          sendResponse({ ok: true, data: this.scrapeStructure() });
-          return true;
+          return typeof chrome !== 'undefined' && Boolean(chrome.runtime && chrome.runtime.id);
+        } catch (_) {
+          return false;
         }
-        if (req && req.action === 'siteBridgeRpc') {
-          this._handleRpc(req).then(res => sendResponse(res));
-          return true;
+      };
+
+      window.addEventListener('message', async (ev) => {
+        const msg = ev.data;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'LUNO_SITE_RPC' || msg.type === 'QUORA_BRIDGE_RPC') {
+          const res = await this._handleRpc(msg);
+          try {
+            ev.source?.postMessage({ type: msg.type + '_RES', id: msg.id, ...res }, '*');
+          } catch (_) {}
+          return;
+        }
+        if (ev.source === window && msg.type === 'LUNO_EXT_RPC_REQ' && typeof chrome !== 'undefined' && chrome.runtime) {
+          const requestId = msg.requestId || ('rpc_' + Date.now());
+          if (!isContextValid()) {
+            window.postMessage({
+              type: 'LUNO_EXT_RPC_RES',
+              requestId,
+              ok: false,
+              error: 'Extension context invalidated — refresh this Luno tab (Cmd+R) after reloading LunoExtension.'
+            }, '*');
+            return;
+          }
+          try {
+            chrome.runtime.sendMessage({
+              action: 'LUNO_TAB_RPC',
+              tabId: msg.tabId || null,
+              urlMatch: msg.urlMatch || null,
+              op: msg.op,
+              args: msg.args || {}
+            }, (resp) => {
+              const err = chrome.runtime?.lastError ? chrome.runtime.lastError.message : null;
+              window.postMessage({
+                type: 'LUNO_EXT_RPC_RES',
+                requestId,
+                ...(err ? { ok: false, error: err } : (resp || { ok: false, error: 'No response' }))
+              }, '*');
+            });
+          } catch (err) {
+            window.postMessage({
+              type: 'LUNO_EXT_RPC_RES',
+              requestId,
+              ok: false,
+              error: (err?.message || String(err)) + ' — refresh this Luno tab (Cmd+R).'
+            }, '*');
+          }
         }
       });
-    }
-  }
 
+      if (isContextValid() && chrome.runtime?.onMessage) {
+        try {
+          chrome.runtime.onMessage.addListener((req, _sender, sendResponse) => {
+            if (req && req.action === 'scrapeSiteStructure') {
+              sendResponse({ ok: true, data: this.scrapeStructure() });
+              return true;
+            }
+            if (req && req.action === 'siteBridgeRpc') {
+              this._handleRpc(req).then(res => sendResponse(res));
+              return true;
+            }
+          });
+        } catch (_) {}
+      }
+    }
   openLunoWindow() {
     this._lunoWin = window.open(this.lunoUrl, 'LunoWorkspace');
     return this._lunoWin;
   }
 
   async _handleRpc(req) {
-    try {
-      const op = req.op || req.method;
-      const args = req.args || req.params || {};
-      if (op === 'getPageSummary') return { ok: true, result: this.getPageSummary() };
-      if (op === 'walkDom') return { ok: true, result: this.walkDom(args) };
-      if (op === 'outline') return { ok: true, result: this.outline(args) };
-      if (op === 'tree') return { ok: true, result: this.tree(args) };
-      if (op === 'ancestors') return { ok: true, result: this.ancestors(args) };
-      if (op === 'findText') return { ok: true, result: this.findText(args) };
-      if (op === 'queryElements') return { ok: true, result: this.queryElements(args) };
-      if (op === 'findEditables') return { ok: true, result: this.findEditables() };
-      if (op === 'watchMutations') return { ok: true, result: this.watchMutations(args) };
-      if (op === 'stopWatch') return { ok: true, result: this.stopWatch(args.watchId) };
-      if (op === 'getAardvarkSelection') return { ok: true, result: this.getAardvarkSelection() };
-      if (op === 'triggerTool') return { ok: true, result: this.triggerTool(args) };
-      if (op === 'fillTextField') return { ok: true, result: this.fillTextField(args) };
-      if (op === 'clickElement') return { ok: true, result: this.clickElement(args) };
-      if (op === 'scroll') return { ok: true, result: this.scroll(args) };
-      if (op === 'highlight') return { ok: true, result: this.highlight(args) };
-      if (op === 'unhighlight') return { ok: true, result: this.unhighlight(args) };
-      if (op === 'scrapeStructure') return { ok: true, result: this.scrapeStructure() };
-      if (op === 'scanResponsesAndHtml') return { ok: true, result: this.scanResponsesAndHtml(args) };
-      if (op === 'extractTurns') return { ok: true, result: this.extractTurns(args) };
-      if (op === 'pipe') return { ok: true, result: await this.pipe(args) };
-      return { ok: false, error: `Unknown RPC op: ${op}` };
-    } catch (err) {
-      return { ok: false, error: err?.message || String(err) };
-    }
-  }
-
+          try {
+            const op = req.op || req.method;
+            const args = req.args || req.params || {};
+            if (op === 'getDictationDiagnostics') {
+              const inst = typeof AardvarkInlineDictation !== 'undefined' ? AardvarkInlineDictation._instance : null;
+              const ae = document.activeElement;
+              return {
+                ok: true,
+                result: {
+                  hasAardvarkInlineDictation: typeof AardvarkInlineDictation !== 'undefined',
+                  hasTargetTether: typeof TargetTether !== 'undefined',
+                  badgeCount: document.querySelectorAll('#aardvark-mic-pill').length,
+                  hostCount: document.querySelectorAll('.aardvark-inline-dictation-host').length,
+                  pickerCount: document.querySelectorAll('.aardvark-field-picker-bar').length,
+                  activeElement: ae ? { tag: ae.tagName, cls: String(ae.className || '').slice(0, 60), ce: Boolean(ae.isContentEditable) } : null,
+                  instance: inst ? {
+                    destroyed: Boolean(inst._destroyed),
+                    richCaret: Boolean(inst._isRichCaretMode),
+                    targetConnected: Boolean(inst.targetEl?.isConnected),
+                    targetTag: inst.targetEl?.tagName || null,
+                    targetCls: String(inst.targetEl?.className || '').slice(0, 60),
+                    lastSyncedText: inst._lastSyncedText ? String(inst._lastSyncedText).slice(0, 80) : null,
+                    resolvedText: inst._getResolvedText ? String(inst._getResolvedText()).slice(0, 80) : null
+                  } : null,
+                  log: Array.isArray(window.__lunoDictationLog) ? window.__lunoDictationLog : []
+                }
+              };
+            }
+            if (op === 'getPageSummary') return { ok: true, result: this.getPageSummary() };
+            if (op === 'walkDom') return { ok: true, result: this.walkDom(args) };
+            if (op === 'outline') return { ok: true, result: this.outline(args) };
+            if (op === 'tree') return { ok: true, result: this.tree(args) };
+            if (op === 'ancestors') return { ok: true, result: this.ancestors(args) };
+            if (op === 'findText') return { ok: true, result: this.findText(args) };
+            if (op === 'queryElements') return { ok: true, result: this.queryElements(args) };
+            if (op === 'findEditables') return { ok: true, result: this.findEditables() };
+            if (op === 'watchMutations') return { ok: true, result: this.watchMutations(args) };
+            if (op === 'stopWatch') return { ok: true, result: this.stopWatch(args.watchId) };
+            if (op === 'getAardvarkSelection') return { ok: true, result: this.getAardvarkSelection() };
+            if (op === 'triggerTool') return { ok: true, result: this.triggerTool(args) };
+            if (op === 'fillTextField') return { ok: true, result: this.fillTextField(args) };
+            if (op === 'clickElement') return { ok: true, result: this.clickElement(args) };
+            if (op === 'scroll') return { ok: true, result: this.scroll(args) };
+            if (op === 'autoScroll') return { ok: true, result: await this.autoScroll(args) };
+            if (op === 'stopAutoScroll') return { ok: true, result: this.stopAutoScroll() };
+            if (op === 'inspectScrollbars') return { ok: true, result: this.inspectScrollbars() };
+            if (op === 'highlight') return { ok: true, result: this.highlight(args) };
+            if (op === 'unhighlight') return { ok: true, result: this.unhighlight(args) };
+            if (op === 'showPopupBox') return { ok: true, result: this.showPopupBox(args) };
+            if (op === 'hidePopupBox') return { ok: true, result: this.hidePopupBox() };
+            if (op === 'inspectCodeBlocks') return { ok: true, result: this.inspectCodeBlocks(args) };
+            if (op === 'readCodeBlock') return { ok: true, result: this.readCodeBlock(args) };
+            if (op === 'toggleCodeBlock') return { ok: true, result: this.toggleCodeBlock(args) };
+            if (op === 'extractQuoraFeed') return { ok: true, result: this.extractQuoraFeed(args) };
+            if (op === 'scrapeStructure') return { ok: true, result: this.scrapeStructure() };
+            if (op === 'scanResponsesAndHtml') return { ok: true, result: this.scanResponsesAndHtml(args) };
+            if (op === 'extractTurns') return { ok: true, result: this.extractTurns(args) };
+            if (op === 'pipe') return { ok: true, result: await this.pipe(args) };
+            return { ok: false, error: `Unknown RPC op: ${op}` };
+          } catch (err) {
+            return { ok: false, error: err?.message || String(err) };
+          }
+        }
   getPageSummary() {
-    return {
-      bridgeVersion: SiteBridge.VERSION,
-      url: location.href,
-      host: location.hostname,
-      title: document.title,
-      viewport: { w: window.innerWidth, h: window.innerHeight },
-      scroll: { x: Math.round(window.scrollX), y: Math.round(window.scrollY), h: document.documentElement.scrollHeight },
-      editablesCount: this.findEditables().length,
-      adapter: typeof TargetTether !== 'undefined' ? TargetTether.getSiteAdapter(location.hostname) : null
-    };
-  }
-
+      let extName = 'LunoExtension';
+      try { extName = chrome.runtime?.getManifest?.()?.name || extName; } catch (_) {}
+      return {
+        extensionName: extName,
+        bridgeVersion: SiteBridge.VERSION,
+        url: location.href,
+        host: location.hostname,
+        title: document.title,
+        viewport: { w: window.innerWidth, h: window.innerHeight },
+        scroll: { x: Math.round(window.scrollX), y: Math.round(window.scrollY), h: document.documentElement.scrollHeight },
+        editablesCount: this.findEditables().length,
+        adapter: typeof TargetTether !== 'undefined' ? TargetTether.getSiteAdapter(location.hostname) : null
+      };
+    }
   _resolvePrioritySelector(selector) {
     if (!selector || typeof selector !== 'string') return document.body;
     const parts = selector.split(',').map(s => s.trim()).filter(Boolean);
@@ -558,56 +623,91 @@ var SiteBridge = globalThis.SiteBridge = class SiteBridge {
     return { ok: true, clicked: this._cssPath(el) };
   }
 
-  scroll({ selector = null, top = null, byY = null, block = 'center' } = {}) {
-    if (selector && top === null && byY === null) {
-      const el = document.querySelector(selector);
-      if (!el) return { ok: false, error: `Not found: ${selector}` };
-      el.scrollIntoView({ behavior: 'smooth', block });
-      return { ok: true, scrolledIntoView: this._cssPath(el) };
-    }
-    const scroller = selector ? document.querySelector(selector) : null;
-    if (scroller) {
-      if (typeof byY === 'number') scroller.scrollTop += byY;
-      else if (typeof top === 'number') scroller.scrollTop = top;
-      return { ok: true, scrollTop: Math.round(scroller.scrollTop), scrollHeight: scroller.scrollHeight, clientHeight: scroller.clientHeight };
-    }
-    if (typeof byY === 'number') window.scrollBy({ top: byY, behavior: 'smooth' });
-    else if (typeof top === 'number') window.scrollTo({ top, behavior: 'smooth' });
-    return { ok: true, scrollY: Math.round(window.scrollY) };
-  }
-
-  highlight({ selector, color = '#00f2fe', label = '', ms = 2500, id = null } = {}) {
-    if (!selector) return { ok: false, error: 'Missing selector' };
-    const targets = [...document.querySelectorAll(selector)].slice(0, 20);
-    const hid = id || ('hl_' + Date.now());
-    this.unhighlight({ id: hid });
-    const wrap = document.createElement('div');
-    wrap.id = '__luno_ext_' + hid;
-    wrap.setAttribute('data-style-exclude', 'true');
-    wrap.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;';
-    let count = 0;
-    for (const el of targets) {
-      const r = el.getBoundingClientRect();
-      if (r.width <= 0 && r.height <= 0) continue;
-      count++;
-      const box = document.createElement('div');
-      box.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;border:2px solid ${color};background:${color}1a;border-radius:4px;box-sizing:border-box;`;
-      if (label) {
-        const tag = document.createElement('div');
-        tag.textContent = label + (targets.length > 1 ? ` #${count}` : '');
-        tag.style.cssText = `position:absolute;top:-18px;left:0;background:${color};color:#070a13;font-family:monospace;font-size:10px;font-weight:800;padding:1px 5px;border-radius:3px;white-space:nowrap;`;
-        box.appendChild(tag);
+  scroll({ selector = null, index = 0, top = null, byY = null, toTop = false, toBottom = false, block = 'center', behavior = 'smooth' } = {}) {
+      const isTargetingElement = Boolean(selector && top === null && byY === null && !toTop && !toBottom);
+      if (isTargetingElement) {
+        const matches = [...document.querySelectorAll(selector)];
+        const el = matches[Math.max(0, Math.min(matches.length - 1, Number(index) || 0))];
+        if (!el) return { ok: false, error: `Not found: ${selector}` };
+        el.scrollIntoView({ behavior, block });
+        return { ok: true, totalMatches: matches.length, index: Number(index) || 0, scrolledIntoView: this._cssPath(el) };
       }
-      wrap.appendChild(box);
-    }
-    document.body.appendChild(wrap);
-    this._overlays.set(hid, wrap);
-    if (ms > 0) {
-      setTimeout(() => this.unhighlight({ id: hid }), ms);
-    }
-    return { ok: true, id: hid, highlighted: count };
-  }
 
+      let scroller = selector ? document.querySelector(selector) : null;
+      if (!scroller) {
+        const candidates = [...document.querySelectorAll('ms-autoscroll-container, main, [role="main"]')];
+        scroller = candidates.find(el => el.scrollHeight > el.clientHeight + 20) || null;
+      }
+
+      if (scroller) {
+        if (toTop) scroller.scrollTo({ top: 0, behavior });
+        else if (toBottom) scroller.scrollTo({ top: scroller.scrollHeight, behavior });
+        else if (typeof byY === 'number') scroller.scrollBy({ top: byY, behavior });
+        else if (typeof top === 'number') scroller.scrollTo({ top, behavior });
+        return {
+          ok: true,
+          target: this._cssPath(scroller),
+          scrollTop: Math.round(scroller.scrollTop),
+          scrollHeight: scroller.scrollHeight,
+          clientHeight: scroller.clientHeight
+        };
+      }
+
+      if (toTop) window.scrollTo({ top: 0, behavior });
+      else if (toBottom) window.scrollTo({ top: document.documentElement.scrollHeight, behavior });
+      else if (typeof byY === 'number') window.scrollBy({ top: byY, behavior });
+      else if (typeof top === 'number') window.scrollTo({ top, behavior });
+      return { ok: true, target: 'window', scrollY: Math.round(window.scrollY), scrollHeight: document.documentElement.scrollHeight };
+    }
+
+  highlight({ selector, index = null, color = '#00f2fe', label = '', ms = 3500, id = null, scrollIntoView = false } = {}) {
+      if (!selector) return { ok: false, error: 'Missing selector' };
+      let targets = [...document.querySelectorAll(selector)];
+      if (index !== null && index !== undefined && Number.isFinite(Number(index))) {
+        const idx = Math.max(0, Math.min(targets.length - 1, Number(index)));
+        targets = targets[idx] ? [targets[idx]] : [];
+      } else {
+        targets = targets.slice(0, 20);
+      }
+
+      if (scrollIntoView && targets[0]) {
+        targets[0].scrollIntoView({ behavior: 'auto', block: 'center' });
+      }
+
+      const hid = id || ('hl_' + Date.now());
+      this.unhighlight({ id: hid });
+      const wrap = document.createElement('div');
+      wrap.id = '__luno_ext_' + hid;
+      wrap.setAttribute('data-style-exclude', 'true');
+      wrap.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;';
+      let count = 0;
+      for (const el of targets) {
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 && r.height <= 0) continue;
+        count++;
+        const box = document.createElement('div');
+        box.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;border:2.5px solid ${color};background:${color}1f;border-radius:5px;box-sizing:border-box;box-shadow:0 0 14px ${color}88;`;
+        if (label) {
+          const tag = document.createElement('div');
+          tag.textContent = label + (targets.length > 1 ? ` #${count}` : '');
+          tag.style.cssText = `position:absolute;top:-19px;left:0;background:${color};color:#070a13;font-family:monospace;font-size:10px;font-weight:800;padding:1px 6px;border-radius:3px;white-space:nowrap;`;
+          box.appendChild(tag);
+        }
+        wrap.appendChild(box);
+      }
+      document.body.appendChild(wrap);
+      this._overlays.set(hid, wrap);
+      if (ms > 0) {
+        setTimeout(() => this.unhighlight({ id: hid }), ms);
+      }
+      return {
+        ok: true,
+        id: hid,
+        matchedTotal: document.querySelectorAll(selector).length,
+        highlighted: count,
+        firstRect: targets[0] ? (() => { const r = targets[0].getBoundingClientRect(); return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) }; })() : null
+      };
+    }
   unhighlight({ id = null } = {}) {
     if (id && this._overlays.has(id)) {
       this._overlays.get(id)?.remove();
@@ -642,71 +742,70 @@ var SiteBridge = globalThis.SiteBridge = class SiteBridge {
   }
 
   extractTurns({
-    maxTurns = 10,
-    maxProseChars = 900,
-    maxCodeBlocks = 6,
-    maxCodeChars = 160,
-    includeThought = false,
-    onlyRole = null
-  } = {}) {
-    const turnEls = [...document.querySelectorAll('ms-chat-turn, [data-turn-role], article[data-testid*="conversation-turn"]')];
-    const recent = turnEls.slice(-maxTurns).reverse();
-    const out = [];
+      maxTurns = 10,
+      maxProseChars = 900,
+      maxCodeBlocks = 6,
+      maxCodeChars = 160,
+      includeThought = false,
+      onlyRole = null
+    } = {}) {
+      const turnEls = [...document.querySelectorAll('ms-chat-turn, article[data-testid*="conversation-turn"]')];
+      const recent = turnEls.slice(-maxTurns).reverse();
+      const out = [];
 
-    for (let i = 0; i < recent.length; i++) {
-      const el = recent[i];
-      const isThoughtTurn = Boolean(el.querySelector('ms-thought-chunk, ms-agent-activity-steps') && !el.querySelector('ms-text-chunk p, ms-code-block'));
-      if (!includeThought && isThoughtTurn) continue;
+      for (let i = 0; i < recent.length; i++) {
+        const el = recent[i];
+        const isThoughtTurn = Boolean(el.querySelector('ms-thought-chunk, ms-agent-activity-steps') && !el.querySelector('ms-text-chunk p, ms-code-block'));
+        if (!includeThought && isThoughtTurn) continue;
 
-      let role = el.getAttribute('data-turn-role') ||
-        el.querySelector('[data-turn-role]')?.getAttribute('data-turn-role') ||
-        (el.classList.contains('user-turn') ? 'User' : (el.classList.contains('agent-turn') ? 'Model' : 'unknown'));
-      if (onlyRole && role.toLowerCase() !== String(onlyRole).toLowerCase()) continue;
+        let role = el.getAttribute('data-turn-role') ||
+          el.querySelector('[data-turn-role]')?.getAttribute('data-turn-role') ||
+          (el.classList.contains('user-turn') ? 'User' : (el.classList.contains('agent-turn') ? 'Model' : 'unknown'));
+        if (onlyRole && role.toLowerCase() !== String(onlyRole).toLowerCase()) continue;
 
-      // Dedupe code blocks: prefer ms-code-block, fall back to standalone <pre>
-      const msCodeBlocks = [...el.querySelectorAll('ms-code-block')];
-      const codeContainers = msCodeBlocks.length
-        ? msCodeBlocks
-        : [...el.querySelectorAll('pre')].filter(p => !p.closest('ms-code-block'));
+        // Dedupe code blocks: prefer ms-code-block, fall back to standalone <pre>
+        const msCodeBlocks = [...el.querySelectorAll('ms-code-block')];
+        const codeContainers = msCodeBlocks.length
+          ? msCodeBlocks
+          : [...el.querySelectorAll('pre')].filter(p => !p.closest('ms-code-block'));
 
-      const codeBlocks = codeContainers.slice(0, maxCodeBlocks).map(c => {
-        const hdr = c.querySelector('mat-expansion-panel-header');
-        const body = c.querySelector('pre, code') || c;
-        const txt = (body.textContent || '').trim();
-        const expanded = hdr ? hdr.getAttribute('aria-expanded') !== 'false' : true;
-        return {
-          css: this._cssPath(c),
-          expanded,
-          chars: txt.length,
-          hasLunoDataFile: /data-file\s*=\s*["']/.test(txt),
-          preview: txt.slice(0, maxCodeChars)
-        };
-      });
+        const codeBlocks = codeContainers.slice(0, maxCodeBlocks).map(c => {
+          const hdr = c.querySelector('mat-expansion-panel-header');
+          const body = c.querySelector('pre, code') || c;
+          const txt = (body.textContent || '').trim();
+          const expanded = hdr ? hdr.getAttribute('aria-expanded') !== 'false' : true;
+          return {
+            css: this._cssPath(c),
+            expanded,
+            chars: txt.length,
+            hasLunoDataFile: /data-file\s*=\s*["']/.test(txt),
+            preview: txt.slice(0, maxCodeChars)
+          };
+        });
 
-      // Extract prose text excluding code blocks, action toolbars & thought traces
-      const clone = el.cloneNode(true);
-      clone.querySelectorAll('ms-code-block, pre, ms-thought-chunk, ms-agent-activity-steps, .turn-footer, button, mat-icon').forEach(n => n.remove());
-      const proseRaw = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+        // Extract prose text excluding code blocks, action toolbars & thought traces
+        const clone = el.cloneNode(true);
+        clone.querySelectorAll('ms-code-block, pre, ms-thought-chunk, ms-agent-activity-steps, .turn-footer, button, mat-icon').forEach(n => n.remove());
+        const proseRaw = (clone.textContent || '').replace(/\s+/g, ' ').trim();
 
-      out.push({
-        fromEndIndex: i,
-        id: el.id || null,
-        role,
-        proseChars: proseRaw.length,
-        prosePreview: proseRaw.slice(0, maxProseChars),
-        proseTruncated: proseRaw.length > maxProseChars,
-        codeBlockCount: codeContainers.length,
-        codeBlocks
-      });
+        out.push({
+          fromEndIndex: i,
+          id: el.id || null,
+          role,
+          proseChars: proseRaw.length,
+          prosePreview: proseRaw.slice(0, maxProseChars),
+          proseTruncated: proseRaw.length > maxProseChars,
+          codeBlockCount: codeContainers.length,
+          codeBlocks
+        });
+      }
+
+      return {
+        totalTurnsInDom: turnEls.length,
+        returned: out.length,
+        turnsReversed: out
+      };
     }
-
-    return {
-      totalTurnsInDom: turnEls.length,
-      returned: out.length,
-      turnsReversed: out
-    };
-  }
-
   async pipe({ steps = [], return: returnKeys = null } = {}) {
     const vars = {};
     let lastVal = null;
@@ -761,6 +860,322 @@ var SiteBridge = globalThis.SiteBridge = class SiteBridge {
       recentTurnsReversed: extracted.turnsReversed
     };
   }
+
+  async autoScroll({ selector = null, stepPx = 650, pauseMs = 350, maxSteps = 10, direction = 'down', collectSelector = null, maxCollect = 80 } = {}) {
+      this._autoScrollStop = false;
+      let scroller = selector ? document.querySelector(selector) : null;
+      if (!scroller) {
+        const candidates = [...document.querySelectorAll('ms-autoscroll-container, main, [role="main"]')];
+        scroller = candidates.find(el => el.scrollHeight > el.clientHeight + 20) || null;
+      }
+
+      const getTop = () => scroller ? scroller.scrollTop : window.scrollY;
+      const getMax = () => scroller ? Math.max(0, scroller.scrollHeight - scroller.clientHeight) : Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      const delta = (direction === 'up' ? -1 : 1) * Math.abs(Number(stepPx) || 650);
+
+      const seenKeys = new Set();
+      const collected = [];
+      const harvest = () => {
+        if (!collectSelector) return;
+        for (const el of document.querySelectorAll(collectSelector)) {
+          if (collected.length >= maxCollect) break;
+          const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+          const key = (el.id || '') + '::' + txt.slice(0, 80);
+          if (!txt || seenKeys.has(key)) continue;
+          seenKeys.add(key);
+          collected.push(this._describeNode(el, { includeXpath: false, maxText: 140 }));
+        }
+      };
+
+      harvest();
+      const startY = Math.round(getTop());
+      let stepsTaken = 0;
+      let stuckCount = 0;
+
+      for (let i = 0; i < Math.min(40, Number(maxSteps) || 10); i++) {
+        if (this._autoScrollStop) break;
+        const beforeY = getTop();
+        if (scroller) scroller.scrollBy({ top: delta, behavior: 'smooth' });
+        else window.scrollBy({ top: delta, behavior: 'smooth' });
+
+        await new Promise(r => setTimeout(r, Math.max(120, Math.min(2000, Number(pauseMs) || 350))));
+        stepsTaken++;
+        harvest();
+
+        const afterY = getTop();
+        if (Math.abs(afterY - beforeY) < 4) {
+          stuckCount++;
+          if (stuckCount >= 2) break;
+        } else {
+          stuckCount = 0;
+        }
+        if (direction === 'down' && afterY >= getMax() - 4) break;
+        if (direction === 'up' && afterY <= 4) break;
+      }
+
+      return {
+        ok: true,
+        stoppedEarly: Boolean(this._autoScrollStop),
+        scroller: scroller ? this._cssPath(scroller) : 'window',
+        startY,
+        endY: Math.round(getTop()),
+        maxY: Math.round(getMax()),
+        stepsTaken,
+        collectedCount: collected.length,
+        collected
+      };
+    }
+
+  stopAutoScroll() {
+      this._autoScrollStop = true;
+      return { ok: true, stopped: true };
+    }
+
+  showPopupBox({ title = '🌙 Luno Live Bridge', message = '', accent = '#00f2fe', ms = 7000 } = {}) {
+      this.hidePopupBox();
+      const host = document.createElement('div');
+      host.id = '__luno_ext_popup_box__';
+      host.setAttribute('data-style-exclude', 'true');
+      host.setAttribute('data-aardvark-ignore', 'true');
+      host.style.cssText = 'position:fixed;top:78px;right:24px;z-index:2147483647;max-width:340px;';
+
+      const sh = host.attachShadow({ mode: 'open' });
+      const card = document.createElement('div');
+      card.style.cssText = `background:#0d1117;color:#f0f6fc;border:2px solid ${accent};border-radius:10px;padding:10px 13px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;box-shadow:0 12px 32px rgba(0,0,0,0.8),0 0 18px ${accent}55;display:flex;flex-direction:column;gap:6px;`;
+
+      const hdr = document.createElement('div');
+      hdr.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;';
+      const titleEl = document.createElement('strong');
+      titleEl.textContent = String(title);
+      titleEl.style.cssText = `color:${accent};font-size:12px;`;
+
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.textContent = '✕';
+      closeBtn.style.cssText = 'background:#21262d;color:#c9d1d9;border:1px solid #30363d;border-radius:4px;padding:1px 6px;cursor:pointer;font:inherit;font-size:11px;';
+      closeBtn.onclick = () => this.hidePopupBox();
+
+      hdr.append(titleEl, closeBtn);
+      card.appendChild(hdr);
+
+      if (message) {
+        const body = document.createElement('div');
+        body.textContent = String(message);
+        body.style.cssText = 'color:#cbd5e1;font-size:11.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word;';
+        card.appendChild(body);
+      }
+
+      sh.appendChild(card);
+      (document.body || document.documentElement).appendChild(host);
+      this._popupBoxHost = host;
+
+      if (ms > 0) {
+        clearTimeout(this._popupBoxTimer);
+        this._popupBoxTimer = setTimeout(() => this.hidePopupBox(), ms);
+      }
+      return { ok: true, shown: true };
+    }
+
+  hidePopupBox() {
+      clearTimeout(this._popupBoxTimer);
+      if (this._popupBoxHost && this._popupBoxHost.parentNode) {
+        this._popupBoxHost.remove();
+      }
+      const stray = document.getElementById('__luno_ext_popup_box__');
+      if (stray) stray.remove();
+      this._popupBoxHost = null;
+      return { ok: true };
+    }
+
+  inspectCodeBlocks({ includeCode = false, maxChars = 6000 } = {}) {
+      const blocks = [...document.querySelectorAll('ms-code-block')];
+      const items = blocks.map((blk, index) => {
+        const hdr = blk.querySelector('mat-expansion-panel-header');
+        const titleEl = blk.querySelector('.header-content, mat-panel-title');
+        const body = blk.querySelector('pre code, pre') || blk;
+        const rawText = (body.textContent || '').trim();
+        const lines = rawText ? rawText.split(/\r?\n/).length : 0;
+        const expanded = hdr ? hdr.getAttribute('aria-expanded') !== 'false' : true;
+        const lang = blk.getAttribute('data-test-language') || '';
+        const turn = blk.closest('ms-chat-turn');
+        const r = blk.getBoundingClientRect();
+
+        // Detect unclosed/truncated HTML containers inside a code block (classic broken-fence sign)
+        const openScripts = (rawText.match(/<script\b[^>]*>/gi) || []).length;
+        const closeScripts = (rawText.match(new RegExp('</' + 'script>', 'gi')) || []).length;
+        const openTemplates = (rawText.match(/<template\b[^>]*>/gi) || []).length;
+        const closeTemplates = (rawText.match(/<\/template>/gi) || []).length;
+        const isBroken = (openScripts > closeScripts) || (openTemplates > closeTemplates);
+        const brokenReason = isBroken
+          ? `Unclosed container tags (script: ${openScripts}/${closeScripts}, template: ${openTemplates}/${closeTemplates})`
+          : null;
+
+        return {
+          index,
+          turnId: turn?.id || null,
+          language: lang,
+          headerLabel: (titleEl?.textContent || lang || 'code').replace(/\s+/g, ' ').trim(),
+          expanded,
+          lines,
+          chars: rawText.length,
+          hasLunoContainer: /<(?:script|style|template|svg)\b[^>]*\b(?:data-file|data-action|type)\s*=/i.test(rawText),
+          isBroken,
+          brokenReason,
+          inViewport: r.bottom > 0 && r.top < window.innerHeight,
+          preview: rawText.slice(0, 180),
+          code: includeCode ? rawText.slice(0, maxChars) : undefined,
+          truncated: includeCode && rawText.length > maxChars
+        };
+      });
+
+      // Detect real leaked containers/fences in prose (ignoring intentional inline-code spans)
+      const proseLeaks = [];
+      const seen = new Set();
+      const closeScrRe = new RegExp('</' + '(?:script|template|style)>', 'i');
+      for (const chunk of document.querySelectorAll('ms-text-chunk')) {
+        const turn = chunk.closest('ms-chat-turn');
+        if (turn && turn.classList.contains('user-turn')) continue;
+        for (const node of chunk.querySelectorAll('ms-cmark-node > p, ms-cmark-node > blockquote')) {
+          const clone = node.cloneNode(true);
+          clone.querySelectorAll('.inline-code, code').forEach(ic => ic.remove());
+          const txt = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!txt || txt.length < 10) continue;
+          const hasRealLeak = /<(?:script|template|style)\b[^>]*\b(?:data-file|data-action)\s*=\s*["'][^"']+["']/i.test(txt) ||
+            closeScrRe.test(txt) ||
+            /```[a-z]*\s*<(?:script|template|style)/i.test(txt);
+          if (hasRealLeak) {
+            const key = (turn?.id || '') + '::' + txt.slice(0, 60);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            proseLeaks.push({
+              turnId: turn?.id || null,
+              tag: node.tagName.toLowerCase(),
+              css: this._cssPath(node),
+              sample: txt.slice(0, 240)
+            });
+          }
+        }
+      }
+
+      return {
+        host: location.hostname,
+        title: document.title,
+        codeBlockCount: items.length,
+        brokenBlockCount: items.filter(i => i.isBroken).length,
+        proseLeakCount: proseLeaks.length,
+        items,
+        proseLeaks
+      };
+    }
+  toggleCodeBlock({ index = 0, expand = null, scrollIntoView = true } = {}) {
+      const blocks = [...document.querySelectorAll('ms-code-block')];
+      const blk = blocks[Number(index) || 0];
+      if (!blk) return { ok: false, error: `No ms-code-block at index ${index}` };
+      if (scrollIntoView) blk.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+      const hdr = blk.querySelector('mat-expansion-panel-header');
+      const toggleBtn = blk.querySelector('button[data-test-id="expand-icon-button"]') || hdr;
+      const wasExpanded = hdr ? hdr.getAttribute('aria-expanded') !== 'false' : false;
+
+      if (expand === null || Boolean(expand) !== wasExpanded) {
+        toggleBtn?.click?.();
+      }
+
+      const nowExpanded = hdr ? hdr.getAttribute('aria-expanded') !== 'false' : !wasExpanded;
+      return { ok: true, index: Number(index) || 0, wasExpanded, nowExpanded };
+    }
+
+  inspectScrollbars() {
+      const scrollContainers = [];
+      for (const el of document.querySelectorAll('*')) {
+        if (this._isNoiseNode(el)) continue;
+        if (el.scrollHeight > el.clientHeight + 24 && el.clientHeight > 60) {
+          const cs = window.getComputedStyle(el);
+          if (cs.overflowY === 'auto' || cs.overflowY === 'scroll' || el.tagName.startsWith('MS-')) {
+            scrollContainers.push(this._describeNode(el, { includeXpath: false, includeClasses: true, includeScroll: true, maxText: 30 }));
+          }
+        }
+        if (scrollContainers.length >= 12) break;
+      }
+
+      const rails = [...document.querySelectorAll('ms-items-scrollbar, ms-prompt-scrollbar, [class*="scrollbar-track"], [aria-label*="navigation" i][role="toolbar"]')]
+        .map(el => this._describeNode(el, { includeXpath: false, includeClasses: true, includeChildCount: true, maxText: 40 }));
+
+      return {
+        host: location.hostname,
+        url: location.href,
+        windowScrollY: Math.round(window.scrollY),
+        scrollContainers,
+        scrollbarRails: rails
+      };
+    }
+
+  readCodeBlock({ index = 0 } = {}) {
+      const blocks = [...document.querySelectorAll('ms-code-block')];
+      const blk = blocks[Number(index) || 0];
+      if (!blk) return { ok: false, error: `No ms-code-block at index ${index}` };
+      const hdr = blk.querySelector('mat-expansion-panel-header');
+      const titleEl = blk.querySelector('.header-content, mat-panel-title');
+      const body = blk.querySelector('pre code, pre') || blk;
+      const code = (body.textContent || '').trim();
+      return {
+        ok: true,
+        index: Number(index) || 0,
+        headerLabel: (titleEl?.textContent || blk.getAttribute('data-test-language') || 'code').replace(/\s+/g, ' ').trim(),
+        expanded: hdr ? hdr.getAttribute('aria-expanded') !== 'false' : true,
+        lines: code ? code.split(/\r?\n/).length : 0,
+        chars: code.length,
+        code
+      };
+    }
+
+  extractQuoraFeed({ maxItems = 15, maxText = 260 } = {}) {
+        const cards = [...document.querySelectorAll('[class*="dom_annotate_multifeed_bundle_"], [role="article"]')];
+        const seen = new Set();
+        const items = [];
+        for (const el of cards) {
+          if (items.length >= maxItems) break;
+          if (this._isNoiseNode(el) || !this._isVisibleEl(el)) continue;
+          const txt = (el.innerText || '').replace(/\s+/g, ' ').trim();
+          if (!txt || txt.length < 25) continue;
+          const key = txt.slice(0, 80);
+          if (seen.has(key)) continue;
+          seen.add(key);
+
+          const qLink = el.querySelector('a[href*="/unanswered/"], a[href*="/answer/"], a[href^="https://www.quora.com/"]');
+          const btns = [...el.querySelectorAll('button, [role="button"]')]
+            .map(b => (b.getAttribute('aria-label') || b.textContent || '').replace(/\s+/g, ' ').trim())
+            .filter(Boolean)
+            .slice(0, 8);
+          const editables = [...el.querySelectorAll('[contenteditable="true"], textarea, [role="textbox"]')]
+            .map(ed => this._describeNode(ed, { includeXpath: false, maxText: 40 }));
+
+          items.push({
+            index: items.length,
+            bundleClass: (typeof el.className === 'string' && (el.className.match(/dom_annotate_multifeed_bundle_\w+/) || [])[0]) || null,
+            css: this._cssPath(el),
+            href: qLink?.href || null,
+            text: txt.slice(0, maxText),
+            buttons: btns,
+            editablesCount: editables.length
+          });
+        }
+        const modals = [...document.querySelectorAll('[role="dialog"], .ReactModal__Content')]
+          .filter(m => this._isVisibleEl(m))
+          .map(m => ({
+            css: this._cssPath(m),
+            editables: [...m.querySelectorAll('[contenteditable="true"], textarea, [role="textbox"]')].map(ed => this._describeNode(ed, { includeXpath: false })),
+            buttons: [...m.querySelectorAll('button, [role="button"]')].map(b => (b.getAttribute('aria-label') || b.textContent || '').replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 12)
+          }));
+        return {
+          host: location.hostname,
+          url: location.href,
+          title: document.title,
+          cardCount: items.length,
+          items,
+          openModals: modals
+        };
+      }
 };
 
 globalThis.SiteBridge = SiteBridge;

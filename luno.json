@@ -1,25 +1,167 @@
 {
   "name": "LunoExtension",
-  "version": "1.0.0",
-  "description": "Unified Chrome MV3 Extension: Lattice Inline Dictation, Visual Target Pin, Site Scraper (SiteBridge), Aardvark Inspector, QuoraToys Studio & Luno Teleport",
+  "version": "1.1.0",
+  "description": "Unified Chrome MV3 Extension: Lattice Inline Dictation, Visual Target Pin, Site Scraper (SiteBridge), YouTube-to-AardvarkPlaylist Bridge, QuoraToys Studio & AI Studio Companion",
   "type": "luno-chrome-extension",
   "stageDir": "vendor",
   "stageMap": [
-    { "from": "Library/DictationLattice.js", "to": "vendor/dictation/DictationLattice.js" },
-    { "from": "Library/DictationPolicy.js", "to": "vendor/dictation/DictationPolicy.js" },
-    { "from": "Library/DictationVoiceEditor.js", "to": "vendor/dictation/DictationVoiceEditor.js" },
-    { "from": "Library/DictationEngineAdapter.js", "to": "vendor/dictation/DictationEngineAdapter.js" },
-    { "from": "Library/LatticeOverlaySvg.js", "to": "vendor/dictation/LatticeOverlaySvg.js" },
-    { "from": "Library/LatticeSurface.js", "to": "vendor/dictation/LatticeSurface.js" },
-    { "from": "Library/DictationTimelineDrawer.js", "to": "vendor/dictation/DictationTimelineDrawer.js" },
-    { "from": "Library/DomBasics.js", "to": "vendor/lib/DomBasics.js" },
-    { "from": "Library/UITools.js", "to": "vendor/lib/UITools.js" },
-    { "from": "Library/WindowMessenger.js", "to": "vendor/lib/WindowMessenger.js" },
-    { "from": "Luno/teleport/LunoTeleportAgentSrc.js", "to": "vendor/teleport/LunoTeleportAgentSrc.js" },
-    { "from": "QuoraToys/js/QuoraMinimalStudio.js", "to": "vendor/studio/QuoraMinimalStudio.js", "optional": true },
-    { "from": "QuoraToys/js/MinimalStudioMatting.js", "to": "vendor/studio/MinimalStudioMatting.js", "optional": true },
-    { "from": "QuoraToys/js/MinimalStudioVector.js", "to": "vendor/studio/MinimalStudioVector.js", "optional": true },
-    { "from": "QuoraToys/js/StudioGeometry.js", "to": "vendor/studio/StudioGeometry.js", "optional": true },
-    { "from": "QuoraToys/js/StudioKeyRouter.js", "to": "vendor/studio/StudioKeyRouter.js", "optional": true }
-  ]
+    {
+      "from": "Library/DictationLattice.js",
+      "to": "vendor/dictation/DictationLattice.js"
+    },
+    {
+      "from": "Library/DictationPolicy.js",
+      "to": "vendor/dictation/DictationPolicy.js"
+    },
+    {
+      "from": "Library/DictationVoiceEditor.js",
+      "to": "vendor/dictation/DictationVoiceEditor.js"
+    },
+    {
+      "from": "Library/DictationEngineAdapter.js",
+      "to": "vendor/dictation/DictationEngineAdapter.js"
+    },
+    {
+      "from": "Library/LatticeOverlaySvg.js",
+      "to": "vendor/dictation/LatticeOverlaySvg.js"
+    },
+    {
+      "from": "Library/LatticeSurface.js",
+      "to": "vendor/dictation/LatticeSurface.js"
+    },
+    {
+      "from": "Library/DictationTimelineDrawer.js",
+      "to": "vendor/dictation/DictationTimelineDrawer.js"
+    },
+    {
+      "from": "Library/DomBasics.js",
+      "to": "vendor/lib/DomBasics.js"
+    },
+    {
+      "from": "Library/UITools.js",
+      "to": "vendor/lib/UITools.js"
+    },
+    {
+      "from": "Library/WindowMessenger.js",
+      "to": "vendor/lib/WindowMessenger.js"
+    },
+    {
+      "from": "Luno/teleport/LunoTeleportAgentSrc.js",
+      "to": "vendor/teleport/LunoTeleportAgentSrc.js"
+    },
+    {
+      "from": "QuoraToys/js/QuoraMinimalStudio.js",
+      "to": "vendor/studio/QuoraMinimalStudio.js",
+      "optional": true
+    },
+    {
+      "from": "QuoraToys/js/MinimalStudioMatting.js",
+      "to": "vendor/studio/MinimalStudioMatting.js",
+      "optional": true
+    },
+    {
+      "from": "QuoraToys/js/MinimalStudioVector.js",
+      "to": "vendor/studio/MinimalStudioVector.js",
+      "optional": true
+    },
+    {
+      "from": "QuoraToys/js/StudioGeometry.js",
+      "to": "vendor/studio/StudioGeometry.js",
+      "optional": true
+    },
+    {
+      "from": "QuoraToys/js/StudioKeyRouter.js",
+      "to": "vendor/studio/StudioKeyRouter.js",
+      "optional": true
+    }
+  ],
+  "visibilitySets": {
+    "dictation-debug": {
+      "description": "Track A: Core dictation + multi-site adapters + Quora/AI Studio/LLM blueprints",
+      "trimMode": "full",
+      "libraryMode": "none",
+      "files": [
+        "SITE_SCRAPING_HANDOFF.html",
+        "DICTATION_ROADMAP.html",
+        "manifest.json",
+        "background.js",
+        "features/SiteAdapters.js",
+        "content/DictationFieldBadge.js",
+        "features/TargetTether.js",
+        "features/AardvarkInlineDictation.js",
+        "scripts/stage.js",
+        "luno.json",
+        "Luno/docs/teleport/sites/quora-dom-architecture.html",
+        "Luno/docs/teleport/sites/llm-chat-dom-architecture.html"
+      ]
+    },
+    "aistudio-companion": {
+      "description": "Track B (Ultra-Lean): Google AI Studio Code-Block/Response Indexer, Broken-Fence Copy & Lag-Reducing Turn Collapser",
+      "trimMode": "full",
+      "libraryMode": "none",
+      "files": [
+        "SITE_SCRAPING_HANDOFF.html",
+        "DICTATION_ROADMAP.html",
+        "manifest.json",
+        "background.js",
+        "popup.html",
+        "popup.js",
+        "features/SiteBridge.js",
+        "Luno/docs/teleport/sites/aistudio-dom-architecture.html"
+      ]
+    },
+    "youtube-everywhere": {
+      "description": "Track C (Ultra-Lean): YouTube-to-AardvarkPlaylist everywhere (YouTube, Google Search, Quora embeds & iframes)",
+      "trimMode": "full",
+      "libraryMode": "none",
+      "files": [
+        "SITE_SCRAPING_HANDOFF.html",
+        "DICTATION_ROADMAP.html",
+        "manifest.json",
+        "background.js",
+        "config.js",
+        "services/YouTubeService.js",
+        "content/PlayerBridge.js",
+        "content/YouTubeContent.js",
+        "Luno/docs/teleport/sites/youtube-dom-architecture.html"
+      ]
+    },
+    "studio-merge": {
+      "description": "Track D (Ultra-Lean): Wire QuoraToys MinimalStudio on-page image editing, Aardvark Inspector & modular Web Store packaging into LunoExtension",
+      "trimMode": "full",
+      "libraryMode": "none",
+      "files": [
+        "SITE_SCRAPING_HANDOFF.html",
+        "DICTATION_ROADMAP.html",
+        "manifest.json",
+        "background.js",
+        "popup.html",
+        "popup.js",
+        "luno.json",
+        "scripts/stage.js"
+      ]
+    },
+    "site-bridge": {
+      "description": "Extension-side live tab bridge & scraping RPC (background.js, SiteAdapters.js, SiteBridge.js, TargetTether.js, manifest.json)",
+      "trimMode": "full",
+      "files": [
+        "manifest.json",
+        "background.js",
+        "features/SiteAdapters.js",
+        "features/SiteBridge.js",
+        "features/TargetTether.js"
+      ]
+    },
+    "scrape-minimal": {
+      "description": "Ultra-lean 4-file web scraping set for probing any site via luno.ext()",
+      "trimMode": "full",
+      "libraryMode": "none",
+      "files": [
+        "SITE_SCRAPING_HANDOFF.html",
+        "features/SiteBridge.js",
+        "features/TargetTether.js",
+        "background.js"
+      ]
+    }
+  }
 }

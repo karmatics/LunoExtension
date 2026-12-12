@@ -8,19 +8,21 @@ class AardvarkInlineDictation {
   static _trackerInstalled = false;
 
   static installFocusTracker() {
-    if (this._trackerInstalled) return;
-    this._trackerInstalled = true;
-    const track = (el) => {
-      const ed = this.findEditableTarget(el);
-      if (ed && !this.isOwnNode(ed)) {
-        this._lastEditable = ed;
-      }
-    };
-    document.addEventListener('focusin', (e) => track(e.target), true);
-    document.addEventListener('pointerdown', (e) => track(e.target), true);
-    document.addEventListener('contextmenu', (e) => track(e.target), true);
-  }
-
+      if (this._trackerInstalled) return;
+      this._trackerInstalled = true;
+      const track = (e) => {
+        const raw = (typeof SiteAdapters !== 'undefined' && typeof SiteAdapters.getEventTarget === 'function')
+          ? SiteAdapters.getEventTarget(e)
+          : (typeof e?.composedPath === 'function' ? (e.composedPath()[0] || e.target) : e?.target);
+        const ed = this.findEditableTarget(raw);
+        if (ed && !this.isOwnNode(ed)) {
+          this._lastEditable = ed;
+        }
+      };
+      document.addEventListener('focusin', track, true);
+      document.addEventListener('pointerdown', track, true);
+      document.addEventListener('contextmenu', track, true);
+    }
   static isOwnNode(el) {
     if (!el || !el.closest) return false;
     return Boolean(
@@ -54,37 +56,114 @@ class AardvarkInlineDictation {
   }
 
   static toggle(opts = {}) {
-    this.installFocusTracker();
-    const focused = this.findEditableTarget(document.activeElement);
-    const recent = (this._lastEditable && this._lastEditable.isConnected && this._isVisible(this._lastEditable))
-      ? this._lastEditable
-      : null;
-    const target = focused || recent;
+      this.installFocusTracker();
+      const log = (ev, data = {}) => {
+        try {
+          window.__lunoDictationLog = window.__lunoDictationLog || [];
+          window.__lunoDictationLog.push({ t: new Date().toISOString().slice(11, 23), ev, ...data });
+          if (window.__lunoDictationLog.length > 40) window.__lunoDictationLog.shift();
+        } catch (_) {}
+      };
 
-    if (this._instance) {
-      const sameField = this._instance.targetEl && target && this._instance.targetEl === target;
-      const wasStandalone = !this._instance.targetEl && !target;
-      this._instance.destroy({ syncFinal: true, focusTarget: Boolean(this._instance.targetEl) });
-      this._instance = null;
-      if (sameField || wasStandalone) return null;
+      const getDeepActive = () => (typeof SiteAdapters !== 'undefined' && typeof SiteAdapters.getDeepActiveElement === 'function')
+        ? SiteAdapters.getDeepActiveElement(document)
+        : document.activeElement;
+
+      let pendingBadgeTarget = null;
+      if (window.__aardvarkPendingTargetEl) {
+        const cand = window.__aardvarkPendingTargetEl;
+        const age = Date.now() - (window.__aardvarkPendingTargetAt || 0);
+        window.__aardvarkPendingTargetEl = null;
+        window.__aardvarkPendingTargetAt = 0;
+        if (age < 5000 && cand.isConnected && this._isVisible(cand, false)) {
+          pendingBadgeTarget = this.findEditableTarget(cand) || cand;
+        }
+      }
+
+      const focused = this.findEditableTarget(getDeepActive());
+      const focusedInView = (focused && this._isVisible(focused, true)) ? focused : null;
+      const recent = (this._lastEditable && this._lastEditable.isConnected && this._isVisible(this._lastEditable, true))
+        ? this._lastEditable
+        : null;
+
+      let adapterMatch = null;
+      const siteAdapter = (typeof SiteAdapters !== 'undefined')
+        ? SiteAdapters.resolve(location.hostname, location.pathname)
+        : (typeof TargetTether !== 'undefined' ? TargetTether.getSiteAdapter(location.hostname, location.pathname) : null);
+
+      if (!pendingBadgeTarget && !focusedInView && !recent && siteAdapter && Array.isArray(siteAdapter.preferredSelectors)) {
+        const midY = window.innerHeight * 0.5;
+        for (const sel of siteAdapter.preferredSelectors) {
+          try {
+            const all = (siteAdapter.shadowDom && typeof SiteAdapters !== 'undefined')
+              ? SiteAdapters.querySelectorAllDeep(sel, document)
+              : [...document.querySelectorAll(sel)];
+            const inView = all.filter(el => this._isVisible(el, true) && !this.isOwnNode(el));
+            if (inView.length) {
+              inView.sort((a, b) => {
+                const ra = a.getBoundingClientRect();
+                const rb = b.getBoundingClientRect();
+                return Math.abs((ra.top + ra.bottom) / 2 - midY) - Math.abs((rb.top + rb.bottom) / 2 - midY);
+              });
+              adapterMatch = this.findEditableTarget(inView[0]) || inView[0];
+              break;
+            }
+          } catch (_) {}
+        }
+      }
+
+      const target = opts.targetEl || pendingBadgeTarget || focusedInView || recent || focused || adapterMatch;
+      const source = opts.targetEl ? 'opts' : (pendingBadgeTarget ? 'badge' : (focusedInView ? 'focusedInView' : (recent ? 'recent' : (focused ? 'focused' : (adapterMatch ? 'adapter' : 'none')))));
+
+      if (this._instance) {
+        const wasAlive = Boolean(!this._instance._destroyed && (this._instance.hostEl?.isConnected || this._instance._pickerCleanup));
+        const sameField = this._instance.targetEl && target && this._instance.targetEl === target;
+        const wasStandalone = !this._instance.targetEl && !target;
+        try {
+          this._instance.destroy({ syncFinal: true, focusTarget: Boolean(this._instance.targetEl) });
+        } catch (_) {}
+        this._instance = null;
+        log('toggle-close', { wasAlive, sameField, wasStandalone, source });
+        if (wasAlive && (sameField || wasStandalone)) return null;
+      }
+
+      const inst = new AardvarkInlineDictation(opts);
+      this._instance = inst;
+      try {
+        if (target) {
+          const r = target.getBoundingClientRect();
+          log('toggle-attach', {
+            source,
+            adapter: siteAdapter?.id || 'generic',
+            tag: target.tagName,
+            cls: String(target.className || '').slice(0, 60),
+            rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) },
+            existingLen: (target.innerText || target.value || '').length
+          });
+          inst.attachToField(target);
+        } else {
+          log('toggle-picker', { source, adapter: siteAdapter?.id || 'generic' });
+          inst.startFieldPicker();
+        }
+      } catch (err) {
+        log('toggle-error', { error: err?.message || String(err) });
+        if (this._instance === inst) this._instance = null;
+        try { inst.destroy({ syncFinal: false }); } catch (_) {}
+        throw err;
+      }
+      return inst;
     }
-
-    const inst = new AardvarkInlineDictation(opts);
-    this._instance = inst;
-    if (target) {
-      inst.attachToField(target);
-    } else {
-      inst.startFieldPicker();
+  static _isVisible(el, requireViewport = false) {
+      if (!el || !el.isConnected) return false;
+      const cs = window.getComputedStyle(el);
+      if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 12 || r.height <= 12) return false;
+      if (requireViewport) {
+        return r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth;
+      }
+      return true;
     }
-    return inst;
-  }
-
-  static _isVisible(el) {
-    if (!el || !el.isConnected) return false;
-    const r = el.getBoundingClientRect();
-    return r.width > 12 && r.height > 12;
-  }
-
   constructor(opts = {}) {
     this.opts = opts || {};
     this.dictationUrl = opts.dictationUrl || '';
@@ -107,140 +186,167 @@ class AardvarkInlineDictation {
   }
 
   _injectStyles() {
-    const css = `
-      .aardvark-inline-dictation-host {
-        position: fixed !important;
-        z-index: 2147483640 !important;
-        display: flex !important;
-        flex-direction: column !important;
-        background: rgba(8, 12, 22, 0.96) !important;
-        border: 1.5px solid rgba(0, 242, 254, 0.65) !important;
-        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.78), 0 0 28px rgba(0, 242, 254, 0.16) !important;
-        backdrop-filter: blur(16px) !important;
-        overflow: hidden !important;
-        box-sizing: border-box !important;
-        font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, system-ui, sans-serif !important;
-        animation: aardvarkTakeoverIn 220ms cubic-bezier(0.16, 1, 0.3, 1) both !important;
-        transition: border-color 240ms ease, box-shadow 240ms ease !important;
+        const css = `
+          .aardvark-inline-dictation-host {
+            position: fixed !important;
+            z-index: 2147483640 !important;
+            display: flex !important;
+            flex-direction: column !important;
+            background: rgba(11, 15, 25, 0.96) !important;
+            border: 1.5px solid var(--aardvark-accent, rgba(0, 242, 254, 0.68)) !important;
+            box-shadow: 0 18px 48px rgba(0, 0, 0, 0.8), 0 0 28px rgba(0, 242, 254, 0.16) !important;
+            backdrop-filter: blur(18px) !important;
+            overflow: hidden !important;
+            box-sizing: border-box !important;
+            font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, system-ui, sans-serif !important;
+            animation: aardvarkTakeoverIn 220ms cubic-bezier(0.16, 1, 0.3, 1) both !important;
+            transition: border-color 240ms ease, box-shadow 240ms ease !important;
+          }
+          .aardvark-inline-dictation-host.composer-docked,
+          .aardvark-inline-dictation-host.aistudio-docked {
+            background: rgba(19, 22, 30, 0.97) !important;
+            border: 1.5px solid var(--aardvark-accent, rgba(56, 189, 248, 0.72)) !important;
+            box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.72), 0 0 26px rgba(56, 189, 248, 0.18) !important;
+          }
+          .aardvark-inline-dictation-host.listening {
+            border-color: rgba(52, 211, 153, 0.88) !important;
+            box-shadow: 0 18px 48px rgba(0, 0, 0, 0.78), 0 0 32px rgba(16, 185, 129, 0.28) !important;
+          }
+          .aardvark-inline-dictation-host.editing {
+            border-color: rgba(245, 158, 11, 0.92) !important;
+            box-shadow: 0 18px 48px rgba(0, 0, 0, 0.78), 0 0 32px rgba(245, 158, 11, 0.28) !important;
+          }
+          @keyframes aardvarkTakeoverIn {
+            0% { opacity: 0; transform: translateY(6px) scale(0.985); }
+            100% { opacity: 1; transform: translateY(0) scale(1); }
+          }
+          .aardvark-id-bar {
+            display: flex !important;
+            align-items: center !important;
+            gap: 6px !important;
+            padding: 6px 10px !important;
+            background: rgba(9, 12, 20, 0.92) !important;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+            flex-shrink: 0 !important;
+            user-select: none !important;
+            box-sizing: border-box !important;
+            flex-wrap: wrap !important;
+          }
+          .aardvark-id-btn {
+            display: inline-flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            gap: 4px !important;
+            padding: 3px 9px !important;
+            border-radius: 999px !important;
+            border: 1px solid rgba(255, 255, 255, 0.16) !important;
+            background: rgba(255, 255, 255, 0.06) !important;
+            color: #e2e8f0 !important;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace !important;
+            font-size: 11px !important;
+            font-weight: 700 !important;
+            line-height: 1.3 !important;
+            cursor: pointer !important;
+            transition: background 140ms ease, border-color 140ms ease, color 140ms ease !important;
+          }
+          .aardvark-id-btn:hover {
+            background: rgba(0, 242, 254, 0.16) !important;
+            border-color: #00f2fe !important;
+            color: #ffffff !important;
+          }
+          .aardvark-id-btn.mic-on {
+            background: rgba(16, 185, 129, 0.18) !important;
+            border-color: rgba(52, 211, 153, 0.7) !important;
+            color: #6ee7b7 !important;
+          }
+          .aardvark-id-btn.primary {
+            background: linear-gradient(135deg, #0284c7, #00f2fe) !important;
+            border-color: transparent !important;
+            color: #070a13 !important;
+          }
+          .aardvark-id-btn.run-ai {
+            background: linear-gradient(135deg, #059669, #34d399) !important;
+            border-color: transparent !important;
+            color: #04130d !important;
+          }
+          .aardvark-id-status {
+            flex: 1 !important;
+            min-width: 60px !important;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace !important;
+            font-size: 11px !important;
+            color: #94a3b8 !important;
+            white-space: nowrap !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+          }
+          .aardvark-id-stage {
+            flex: 1 !important;
+            min-height: 0 !important;
+            display: flex !important;
+            flex-direction: column !important;
+            overflow: hidden !important;
+            position: relative !important;
+          }
+          .aardvark-id-resize-grip {
+            position: absolute !important;
+            right: 2px !important;
+            bottom: 2px !important;
+            width: 16px !important;
+            height: 16px !important;
+            cursor: nwse-resize !important;
+            z-index: 25 !important;
+            opacity: 0.52 !important;
+            transition: opacity 140ms ease !important;
+            background: linear-gradient(135deg, transparent 42%, var(--aardvark-accent, rgba(0, 242, 254, 0.7)) 42%, var(--aardvark-accent, rgba(0, 242, 254, 0.7)) 52%, transparent 52%, transparent 70%, var(--aardvark-accent, rgba(0, 242, 254, 0.7)) 70%, var(--aardvark-accent, rgba(0, 242, 254, 0.7)) 80%, transparent 80%) !important;
+            border-bottom-right-radius: 6px !important;
+          }
+          .aardvark-id-resize-grip:hover {
+            opacity: 1 !important;
+          }
+          .aardvark-field-picker-bar {
+            position: fixed !important;
+            top: 18px !important;
+            left: 50% !important;
+            transform: translateX(-50%) !important;
+            z-index: 2147483647 !important;
+            display: inline-flex !important;
+            align-items: center !important;
+            gap: 10px !important;
+            padding: 8px 14px !important;
+            border-radius: 999px !important;
+            background: rgba(8, 12, 23, 0.95) !important;
+            border: 1.5px solid #00f2fe !important;
+            box-shadow: 0 14px 36px rgba(0, 0, 0, 0.8), 0 0 24px rgba(0, 242, 254, 0.24) !important;
+            color: #f8fafc !important;
+            font-family: system-ui, -apple-system, sans-serif !important;
+            font-size: 13px !important;
+            font-weight: 600 !important;
+            backdrop-filter: blur(12px) !important;
+          }
+          .aardvark-field-picker-ring {
+            position: fixed !important;
+            pointer-events: none !important;
+            z-index: 2147483646 !important;
+            border: 2px solid #00f2fe !important;
+            background: rgba(0, 242, 254, 0.10) !important;
+            border-radius: 8px !important;
+            box-shadow: 0 0 22px rgba(0, 242, 254, 0.42) !important;
+            transition: all 100ms ease-out !important;
+            display: none !important;
+          }
+        `;
+        if (typeof applyCss === 'function') {
+          applyCss(css, 'AardvarkInlineDictationStyles');
+        } else {
+          let s = document.getElementById('AardvarkInlineDictationStyles');
+          if (!s) {
+            s = document.createElement('style');
+            s.id = 'AardvarkInlineDictationStyles';
+            (document.head || document.documentElement).appendChild(s);
+          }
+          s.textContent = css;
+        }
       }
-      .aardvark-inline-dictation-host.listening {
-        border-color: rgba(52, 211, 153, 0.85) !important;
-        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.78), 0 0 30px rgba(16, 185, 129, 0.24) !important;
-      }
-      .aardvark-inline-dictation-host.editing {
-        border-color: rgba(245, 158, 11, 0.9) !important;
-        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.78), 0 0 32px rgba(245, 158, 11, 0.26) !important;
-      }
-      @keyframes aardvarkTakeoverIn {
-        0% { opacity: 0; transform: scale(0.985); }
-        100% { opacity: 1; transform: scale(1); }
-      }
-      .aardvark-id-bar {
-        display: flex !important;
-        align-items: center !important;
-        gap: 6px !important;
-        padding: 5px 9px !important;
-        background: rgba(6, 9, 17, 0.92) !important;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
-        flex-shrink: 0 !important;
-        user-select: none !important;
-        box-sizing: border-box !important;
-      }
-      .aardvark-id-btn {
-        display: inline-flex !important;
-        align-items: center !important;
-        justify-content: center !important;
-        gap: 4px !important;
-        padding: 3px 9px !important;
-        border-radius: 999px !important;
-        border: 1px solid rgba(255, 255, 255, 0.16) !important;
-        background: rgba(255, 255, 255, 0.06) !important;
-        color: #e2e8f0 !important;
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace !important;
-        font-size: 11px !important;
-        font-weight: 700 !important;
-        line-height: 1.3 !important;
-        cursor: pointer !important;
-        transition: background 140ms ease, border-color 140ms ease, color 140ms ease !important;
-      }
-      .aardvark-id-btn:hover {
-        background: rgba(0, 242, 254, 0.16) !important;
-        border-color: #00f2fe !important;
-        color: #ffffff !important;
-      }
-      .aardvark-id-btn.mic-on {
-        background: rgba(16, 185, 129, 0.18) !important;
-        border-color: rgba(52, 211, 153, 0.7) !important;
-        color: #6ee7b7 !important;
-      }
-      .aardvark-id-btn.primary {
-        background: linear-gradient(135deg, #0284c7, #00f2fe) !important;
-        border-color: transparent !important;
-        color: #070a13 !important;
-      }
-      .aardvark-id-status {
-        flex: 1 !important;
-        min-width: 40px !important;
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace !important;
-        font-size: 11px !important;
-        color: #94a3b8 !important;
-        white-space: nowrap !important;
-        overflow: hidden !important;
-        text-overflow: ellipsis !important;
-      }
-      .aardvark-id-stage {
-        flex: 1 !important;
-        min-height: 0 !important;
-        display: flex !important;
-        flex-direction: column !important;
-        overflow: hidden !important;
-        position: relative !important;
-      }
-      .aardvark-field-picker-bar {
-        position: fixed !important;
-        top: 18px !important;
-        left: 50% !important;
-        transform: translateX(-50%) !important;
-        z-index: 2147483647 !important;
-        display: inline-flex !important;
-        align-items: center !important;
-        gap: 10px !important;
-        padding: 8px 14px !important;
-        border-radius: 999px !important;
-        background: rgba(8, 12, 23, 0.95) !important;
-        border: 1.5px solid #00f2fe !important;
-        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.8), 0 0 24px rgba(0, 242, 254, 0.24) !important;
-        color: #f8fafc !important;
-        font-family: system-ui, -apple-system, sans-serif !important;
-        font-size: 13px !important;
-        font-weight: 600 !important;
-        backdrop-filter: blur(12px) !important;
-      }
-      .aardvark-field-picker-ring {
-        position: fixed !important;
-        pointer-events: none !important;
-        z-index: 2147483646 !important;
-        border: 2px solid #00f2fe !important;
-        background: rgba(0, 242, 254, 0.10) !important;
-        border-radius: 8px !important;
-        box-shadow: 0 0 22px rgba(0, 242, 254, 0.42) !important;
-        transition: all 100ms ease-out !important;
-        display: none !important;
-      }
-    `;
-    if (typeof applyCss === 'function') {
-      applyCss(css, 'AardvarkInlineDictationStyles');
-    } else {
-      let s = document.getElementById('AardvarkInlineDictationStyles');
-      if (!s) {
-        s = document.createElement('style');
-        s.id = 'AardvarkInlineDictationStyles';
-        (document.head || document.documentElement).appendChild(s);
-      }
-      s.textContent = css;
-    }
-  }
-
   startFieldPicker() {
     const bar = document.createElement('div');
     bar.className = 'aardvark-field-picker-bar';
@@ -332,12 +438,66 @@ class AardvarkInlineDictation {
 
   attachToField(targetEl) {
         this.targetEl = targetEl || null;
-        const initialText = this.targetEl ? this._readFieldText(this.targetEl) : '';
+        this._closing = false;
+        this._userDragged = false;
+        this._userResized = false;
+        this._expandedHeight = false;
+        this._lastTargetRect = (this.targetEl && this.targetEl.isConnected)
+          ? (() => { const r = this.targetEl.getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; })()
+          : null;
+
+        this.siteAdapter = (typeof SiteAdapters !== 'undefined')
+          ? SiteAdapters.resolve(location.hostname, location.pathname)
+          : (typeof TargetTether !== 'undefined' ? TargetTether.getSiteAdapter(location.hostname, location.pathname) : null);
+
+        this.dockSpec = (this.targetEl && this.siteAdapter && typeof this.siteAdapter.getDockSpec === 'function')
+          ? (this.siteAdapter.getDockSpec(this.targetEl) || { mode: 'overlay' })
+          : { mode: 'overlay' };
+
+        this._isComposerDocked = this.dockSpec.mode === 'composer-dock';
+        this._isAiStudioPrompt = Boolean(this.siteAdapter?.id === 'aistudio' && this._isComposerDocked);
+
+        this._savedTargetRange = null;
+        this._isRichCaretMode = false;
+        if (this.targetEl && this.targetEl.isContentEditable) {
+          try {
+            const sel = window.getSelection();
+            if (sel && sel.rangeCount > 0) {
+              const r0 = sel.getRangeAt(0);
+              if (this.targetEl.contains(r0.commonAncestorContainer)) {
+                this._savedTargetRange = r0.cloneRange();
+              }
+            }
+          } catch (_) {}
+          if (this.siteAdapter && typeof this.siteAdapter.shouldUseRichCaretMode === 'function') {
+            this._isRichCaretMode = Boolean(this.siteAdapter.shouldUseRichCaretMode(this.targetEl));
+          } else {
+            const hasRichMedia = Boolean(this.targetEl.querySelector('img, figure, video, audio, blockquote, pre, a, hr'));
+            const multiBlock = this.targetEl.querySelectorAll('.section, p').length > 1;
+            const tallEditor = this.targetEl.getBoundingClientRect().height > 120;
+            this._isRichCaretMode = hasRichMedia || multiBlock || tallEditor;
+          }
+        }
+
+        const initialText = (this.targetEl && !this._isRichCaretMode) ? this._readFieldText(this.targetEl) : '';
 
         this.hostEl = document.createElement('div');
-        this.hostEl.className = 'aardvark-inline-dictation-host';
+        const hostClasses = ['aardvark-inline-dictation-host'];
+        if (this._isComposerDocked) hostClasses.push('composer-docked');
+        if (this.dockSpec.className) hostClasses.push(this.dockSpec.className);
+        this.hostEl.className = hostClasses.join(' ');
+        const activeAccent = this.dockSpec.accent || this.siteAdapter?.accent || 'rgba(0, 242, 254, 0.72)';
+        this.hostEl.style.setProperty('--aardvark-accent', activeAccent);
         this.hostEl.setAttribute('data-style-exclude', 'true');
         this.hostEl.setAttribute('data-aardvark-ignore', 'true');
+
+        const tether = typeof TargetTether !== 'undefined' ? TargetTether.getInstance() : null;
+        const snapBackToField = () => {
+          this._userDragged = false;
+          this._userResized = false;
+          tether?.updateVisualTether?.({ isDragged: false });
+          this._positionHost(true);
+        };
 
         const mkBtn = (text, title, cls, fn) => {
           const b = document.createElement('button');
@@ -345,6 +505,7 @@ class AardvarkInlineDictation {
           b.className = 'aardvark-id-btn' + (cls ? ' ' + cls : '');
           b.textContent = text;
           if (title) b.title = title;
+          b.onmousedown = (e) => { e.preventDefault(); };
           b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); fn(e); };
           return b;
         };
@@ -364,8 +525,25 @@ class AardvarkInlineDictation {
           }
           this.lattice?.reset?.();
           this.surface?.syncRestoreBar?.();
-          this._syncToTarget(true);
+          if (!this._userDragged && !this._userResized && !this._expandedHeight) {
+            this._positionHost(true);
+          }
+          if (!this._isRichCaretMode) this._syncToTarget(true);
           this.surface?.focus?.();
+        };
+
+        const submitViaAdapter = () => {
+          const tgt = this.targetEl;
+          const ad = this.siteAdapter;
+          this.destroy({ syncFinal: true, focusTarget: Boolean(tgt) });
+          if (AardvarkInlineDictation._instance === this) AardvarkInlineDictation._instance = null;
+          setTimeout(() => {
+            if (typeof SiteAdapters !== 'undefined') {
+              SiteAdapters.submit(ad, tgt);
+            } else if (tgt) {
+              tgt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', ctrlKey: true, metaKey: true, bubbles: true, cancelable: true }));
+            }
+          }, 65);
         };
 
         this.micBtn = mkBtn('🎙️ Listen', 'Toggle microphone', '', () => this.toggleListening());
@@ -398,8 +576,29 @@ class AardvarkInlineDictation {
             this._copyText(copyBtn);
           }
         });
+        const expandBtn = mkBtn('↕️', 'Expand / compact downward (double-click bar to re-dock)', '', () => {
+          this._expandedHeight = !this._expandedHeight;
+          this._userResized = false;
+          expandBtn.textContent = this._expandedHeight ? '⤡' : '↕️';
+          this._positionHost(true);
+        });
 
-        const tether = typeof TargetTether !== 'undefined' ? TargetTether.getInstance() : null;
+        const insertAtCaretBtn = this._isRichCaretMode
+          ? mkBtn('📥 Insert', 'Insert dictated text at your saved cursor without overwriting photos or formatting', 'run-ai', () => {
+              const txt = this._getResolvedText();
+              if (!txt) return;
+              const res = this._syncToTarget(true);
+              if (res?.ok) {
+                this.surface?.pushDraftHistory?.(txt, 'sent');
+                this.lattice?.reset?.();
+                tether?.updateVisualTether?.({ savedRange: this._savedTargetRange });
+                this._setStatus('✓ Inserted at cursor! Keep dictating or click Done');
+              } else {
+                this._setStatus('⚠️ Could not insert at cursor — try copying');
+              }
+            })
+          : null;
+
         const sendBtn = mkBtn('📤 Send', 'Send dictated text to pinned target field', 'primary', () => {
           if (!tether) return;
           const txt = this._getResolvedText();
@@ -423,6 +622,15 @@ class AardvarkInlineDictation {
             })
           : null;
 
+        const submitActionBtn = this.dockSpec.showSubmitBtn
+          ? mkBtn(
+              this.dockSpec.submitLabel || '🚀 Send ⌘↵',
+              this.dockSpec.submitTitle || 'Sync & Send [Cmd/Ctrl+Enter]',
+              'run-ai',
+              submitViaAdapter
+            )
+          : null;
+
         const doneBtn = mkBtn(this.targetEl ? '✓ Done' : '✕ Close', this.targetEl ? 'Commit to page field & close [Esc]' : 'Close floating pad [Esc]', 'primary', () => {
           tether?.setSourceElement?.(null);
           this.destroy({ syncFinal: true, focusTarget: Boolean(this.targetEl) });
@@ -431,25 +639,73 @@ class AardvarkInlineDictation {
 
         this.statusEl = document.createElement('span');
         this.statusEl.className = 'aardvark-id-status';
-        this.statusEl.textContent = this.targetEl ? 'Synced to field · Ready' : 'Floating Pad · Ready';
+        this.statusEl.textContent = this.dockSpec.statusText
+          || (this._isRichCaretMode
+              ? '📍 Rich Editor · Insert at cursor (photos safe)'
+              : (this.targetEl ? `${this.siteAdapter?.name || 'Field'} · Synced` : 'Floating Pad · Ready'));
 
         const bar = document.createElement('div');
         bar.className = 'aardvark-id-bar';
-        bar.append(this.micBtn, undoBtn, redoBtn, timelineBtn, prevBtn, copyBtn, clearBtn);
+        bar.title = 'Drag out of the way (stays tethered!) · Double-click to snap back';
+        bar.append(this.micBtn, undoBtn, redoBtn, timelineBtn, prevBtn, copyBtn, clearBtn, expandBtn);
         if (pinBtn) bar.append(pinBtn, sendBtn);
-        bar.append(this.statusEl, doneBtn);
+        if (insertAtCaretBtn) bar.append(insertAtCaretBtn);
+        bar.append(this.statusEl);
+        if (submitActionBtn) bar.append(submitActionBtn);
+        bar.append(doneBtn);
 
-        if (!this.targetEl) {
-          bar.style.cursor = 'grab';
-          this._attachStandaloneDrag(bar);
-          if (tether?.targetEl?.isConnected) tether.setSourceElement(this.hostEl);
-        }
+        bar.style.cursor = 'grab';
+        this._attachStandaloneDrag(bar);
 
         this.stageEl = document.createElement('div');
         this.stageEl.className = 'aardvark-id-stage';
 
-        this.hostEl.append(bar, this.stageEl);
+        const resizeGrip = document.createElement('div');
+        resizeGrip.className = 'aardvark-id-resize-grip';
+        resizeGrip.title = 'Drag corner to resize dictation area';
+        let rDrag = null;
+        const onResizeMove = (e) => {
+          if (!rDrag || !this.hostEl) return;
+          const pad = 10;
+          const nw = Math.max(280, Math.min(window.innerWidth - rDrag.left - pad, Math.round(rDrag.w + (e.clientX - rDrag.sx))));
+          const nh = Math.max(132, Math.min(window.innerHeight - rDrag.top - pad, Math.round(rDrag.h + (e.clientY - rDrag.sy))));
+          this._userResized = true;
+          this.hostEl.style.width = `${nw}px`;
+          this.hostEl.style.height = `${nh}px`;
+          this.surface?.overlaySvg?.scheduleSync?.();
+          tether?.scheduleSync?.();
+        };
+        const onResizeUp = () => {
+          if (!rDrag) return;
+          rDrag = null;
+          window.removeEventListener('pointermove', onResizeMove);
+          window.removeEventListener('pointerup', onResizeUp);
+        };
+        resizeGrip.addEventListener('pointerdown', (e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const r = this.hostEl.getBoundingClientRect();
+          rDrag = { sx: e.clientX, sy: e.clientY, left: r.left, top: r.top, w: r.width, h: r.height };
+          window.addEventListener('pointermove', onResizeMove);
+          window.addEventListener('pointerup', onResizeUp);
+        });
+
+        this.hostEl.append(bar, this.stageEl, resizeGrip);
         document.body.appendChild(this.hostEl);
+
+        if (this.targetEl && tether?.attachVisualTether) {
+          tether.attachVisualTether(this.targetEl, this.hostEl, {
+            accent: activeAccent,
+            savedRange: this._savedTargetRange,
+            isRichCaret: this._isRichCaretMode,
+            isDragged: false,
+            label: this._isRichCaretMode ? '📍 Caret' : `🎯 ${this.siteAdapter?.name || 'Field'}`,
+            onSnapBack: snapBackToField
+          });
+        } else if (!this.targetEl && tether?.targetEl?.isConnected) {
+          tether.setSourceElement(this.hostEl);
+        }
 
         this.lattice = new DictationLattice({ hotMs: 30000, warmMs: 180000 });
         this.policy = new DictationPolicy();
@@ -492,7 +748,8 @@ class AardvarkInlineDictation {
 
         this.surface = new LatticeSurface(this.stageEl, this.lattice, this.policy, {
           compact: true,
-          placeholder: 'Speak or type…',
+          placeholder: this.dockSpec.placeholder
+            || (this._isRichCaretMode ? 'Dictate new text to insert at cursor (photos & formatting stay intact)…' : 'Speak or type…'),
           storageScope: 'aardvark_ext_' + (location.hostname || 'page'),
           onHistoryChange: syncPrevBtn,
           onEditKey: (e) => (this.voiceEditor && this.voiceEditor.isEditing ? this.voiceEditor.handleEditKey(e) : false),
@@ -522,9 +779,9 @@ class AardvarkInlineDictation {
             if (editing) this._setStatus('✏️ Voice Edit — speak + "done" or type + Enter');
             else if (st?.mode === 'committed' || st?.mode === 'commit') {
               this._setStatus('✓ Edit applied');
-              this._syncToTarget(true);
+              if (!this._isRichCaretMode) this._syncToTarget(true);
             } else if (st?.mode === 'delete' || st?.mode === 'undo' || st?.mode === 'redo') {
-              this._syncToTarget(true);
+              if (!this._isRichCaretMode) this._syncToTarget(true);
             } else {
               this._setStatus(this.adapter?.isListening ? '🔴 Listening…' : '🔇 Paused');
             }
@@ -548,7 +805,7 @@ class AardvarkInlineDictation {
           },
           onTranscript: (ev) => {
             const handled = this.voiceEditor.handleTranscript(ev);
-            if (ev.final) {
+            if (ev.final && !this._isRichCaretMode) {
               requestAnimationFrame(() => this._syncToTarget(true));
             }
             return handled;
@@ -564,12 +821,35 @@ class AardvarkInlineDictation {
           this._lastSyncedText = initialText;
         }
 
+        const scheduleAutoGrowDown = () => {
+          if (this._destroyed || this._userResized || this._expandedHeight || this._isComposerDocked || !this.hostEl?.isConnected) return;
+          requestAnimationFrame(() => {
+            if (this._destroyed || !this.hostEl?.isConnected || !this.stageEl) return;
+            const scroller = this.stageEl.querySelector('.ls-doc, .ls-scroll, .ls-root') || this.stageEl.firstElementChild;
+            if (!scroller) return;
+            const overflow = scroller.scrollHeight - scroller.clientHeight;
+            if (overflow <= 8) return;
+            const hr = this.hostEl.getBoundingClientRect();
+            const pad = 10;
+            const maxDownH = Math.max(hr.height, Math.min(Math.round(window.innerHeight * 0.58), Math.round(window.innerHeight - hr.top - pad)));
+            const nextH = Math.min(maxDownH, Math.ceil(hr.height + overflow + 18));
+            if (nextH > hr.height + 4) {
+              this.hostEl.style.height = `${nextH}px`;
+              this.surface?.overlaySvg?.scheduleSync?.();
+              tether?.scheduleSync?.();
+            }
+          });
+        };
+
         this._unsubLattice = this.lattice.on((ev) => {
           if (ev && ev.type === 'undoState') return;
-          this._scheduleFieldSync(Boolean(ev && /^(splice|edit|move|insert|select|undo|redo|joint|restore)$/.test(ev.type)));
+          scheduleAutoGrowDown();
+          if (!this._isRichCaretMode) {
+            this._scheduleFieldSync(Boolean(ev && /^(splice|edit|move|insert|select|undo|redo|joint|restore)$/.test(ev.type)));
+          }
         });
         this._unsubPolicy = this.policy.on(() => {
-          this._scheduleFieldSync(true);
+          if (!this._isRichCaretMode) this._scheduleFieldSync(true);
           if (!this._suppressVocabBroadcast) {
             const sig = JSON.stringify(Array.from(this.policy.rules.entries()));
             if (sig !== this._lastVocabSig) {
@@ -589,14 +869,18 @@ class AardvarkInlineDictation {
           if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
             e.preventDefault();
             e.stopPropagation();
+            if (this.dockSpec.submitOnModEnter) {
+              submitViaAdapter();
+              return;
+            }
             const tgt = this.targetEl;
             tether?.setSourceElement?.(null);
             this.destroy({ syncFinal: true, focusTarget: Boolean(tgt) });
             if (AardvarkInlineDictation._instance === this) AardvarkInlineDictation._instance = null;
-            if (tgt) {
+            if (tgt && tgt.tagName === 'INPUT') {
               setTimeout(() => {
                 tgt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
-              }, 20);
+              }, 25);
             }
           }
         });
@@ -627,84 +911,168 @@ class AardvarkInlineDictation {
   }
 
   _attachStandaloneDrag(bar) {
-    let drag = null;
-    const onMove = (e) => {
-      if (!drag || !this.hostEl) return;
-      const nx = Math.max(8, Math.min(window.innerWidth - drag.w - 8, drag.left + (e.clientX - drag.sx)));
-      const ny = Math.max(8, Math.min(window.innerHeight - drag.h - 8, drag.top + (e.clientY - drag.sy)));
-      this.hostEl.style.left = `${nx}px`;
-      this.hostEl.style.top = `${ny}px`;
-      if (this.surface?.overlaySvg) this.surface.overlaySvg.scheduleSync();
-    };
-    const onUp = () => {
-      if (!drag) return;
-      drag = null;
-      bar.style.cursor = 'grab';
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-    bar.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || e.target.closest('button')) return;
-      const r = this.hostEl.getBoundingClientRect();
-      drag = { sx: e.clientX, sy: e.clientY, left: r.left, top: r.top, w: r.width, h: r.height };
-      bar.style.cursor = 'grabbing';
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-    });
-  }
+        let drag = null;
+        const getTether = () => (typeof TargetTether !== 'undefined' ? TargetTether.getInstance() : null);
+        const onMove = (e) => {
+          if (!drag || !this.hostEl) return;
+          const dx = e.clientX - drag.sx;
+          const dy = e.clientY - drag.sy;
+          if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+          drag.moved = true;
+          this._userDragged = true;
+          const nx = Math.max(8, Math.min(window.innerWidth - drag.w - 8, drag.left + dx));
+          const ny = Math.max(8, Math.min(window.innerHeight - drag.h - 8, drag.top + dy));
+          this.hostEl.style.left = `${nx}px`;
+          this.hostEl.style.top = `${ny}px`;
+          if (this.surface?.overlaySvg) this.surface.overlaySvg.scheduleSync();
+          const tether = getTether();
+          if (tether) {
+            tether.updateVisualTether?.({ isDragged: true });
+            tether.scheduleSync?.();
+          }
+        };
+        const onUp = () => {
+          if (!drag) return;
+          drag = null;
+          bar.style.cursor = 'grab';
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+        };
+        bar.addEventListener('pointerdown', (e) => {
+          if (e.button !== 0 || e.target.closest('button')) return;
+          const r = this.hostEl.getBoundingClientRect();
+          drag = { sx: e.clientX, sy: e.clientY, left: r.left, top: r.top, w: r.width, h: r.height, moved: false };
+          bar.style.cursor = 'grabbing';
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+        });
+        bar.addEventListener('dblclick', (e) => {
+          if (e.target.closest('button')) return;
+          this._userDragged = false;
+          this._userResized = false;
+          getTether()?.updateVisualTether?.({ isDragged: false });
+          this._positionHost(true);
+        });
+      }
 
-  _positionHost() {
-    if (!this.hostEl) return;
-    const pad = 10;
-    if (!this.targetEl || !this.targetEl.isConnected) {
-      const w = Math.min(540, window.innerWidth - 28);
-      const h = Math.min(280, Math.round(window.innerHeight * 0.36));
-      this.hostEl.style.left = `${Math.round((window.innerWidth - w) / 2)}px`;
-      this.hostEl.style.top = `${Math.round(window.innerHeight - h - 36)}px`;
-      this.hostEl.style.width = `${w}px`;
-      this.hostEl.style.height = `${h}px`;
-      this.hostEl.style.borderRadius = '14px';
-      if (this.surface?.overlaySvg) this.surface.overlaySvg.scheduleSync();
-      return;
-    }
+  _positionHost(forceHeight = false) {
+        if (!this.hostEl) return;
+        const pad = 10;
+        const syncOverlays = () => {
+          if (this.surface?.overlaySvg) this.surface.overlaySvg.scheduleSync();
+          if (typeof TargetTether !== 'undefined') TargetTether.getInstance().scheduleSync();
+        };
 
-    const r = this.targetEl.getBoundingClientRect();
-    const cs = window.getComputedStyle(this.targetEl);
-    const radius = Math.max(8, Math.min(18, parseFloat(cs.borderRadius) || 10));
+        if (this._userDragged) {
+          const r = this.hostEl.getBoundingClientRect();
+          let h = r.height;
+          if (forceHeight) {
+            h = this._expandedHeight
+              ? Math.max(320, Math.round(window.innerHeight * 0.60))
+              : Math.max(176, Math.min(240, Math.round(window.innerHeight * 0.32)));
+            this.hostEl.style.height = `${h}px`;
+          }
+          const left = Math.max(pad, Math.min(window.innerWidth - r.width - pad, Math.round(r.left)));
+          const top = Math.max(pad, Math.min(window.innerHeight - h - pad, Math.round(r.top)));
+          this.hostEl.style.left = `${left}px`;
+          this.hostEl.style.top = `${top}px`;
+          syncOverlays();
+          return;
+        }
 
-    const minW = Math.min(340, window.innerWidth - pad * 2);
-    const w = Math.max(minW, Math.min(window.innerWidth - pad * 2, Math.round(r.width)));
-    const minH = 132;
-    const maxH = Math.max(200, Math.round(window.innerHeight * 0.48));
-    const h = Math.max(minH, Math.min(maxH, Math.round(Math.max(r.height + 34, minH))));
+        if (!this.targetEl || !this.targetEl.isConnected) {
+          const w = Math.min(560, window.innerWidth - 28);
+          const h = this._expandedHeight
+            ? Math.max(320, Math.round(window.innerHeight * 0.58))
+            : Math.min(280, Math.round(window.innerHeight * 0.36));
+          this.hostEl.style.left = `${Math.round((window.innerWidth - w) / 2)}px`;
+          this.hostEl.style.top = `${Math.round(window.innerHeight - h - 36)}px`;
+          this.hostEl.style.width = `${w}px`;
+          this.hostEl.style.height = `${h}px`;
+          this.hostEl.style.borderRadius = '14px';
+          syncOverlays();
+          return;
+        }
 
-    let left = Math.max(pad, Math.min(window.innerWidth - w - pad, Math.round(r.left)));
-    let top;
-    const isNearBottom = r.bottom > window.innerHeight * 0.62;
-    if (isNearBottom) {
-      top = Math.max(pad, Math.round(r.bottom - h));
-    } else {
-      top = Math.max(pad, Math.min(window.innerHeight - h - pad, Math.round(r.top)));
-    }
+        if (this._isComposerDocked) {
+          const container = (this.dockSpec?.containerEl && this.dockSpec.containerEl.isConnected)
+            ? this.dockSpec.containerEl
+            : this.targetEl;
+          const cr = container.getBoundingClientRect();
+          const tr = this.targetEl.getBoundingClientRect();
+          const baseW = cr.width > 120 ? cr.width : tr.width;
+          const w = Math.max(340, Math.min(window.innerWidth - pad * 2, Math.round(baseW)));
+          const h = this._expandedHeight
+            ? Math.max(320, Math.round(window.innerHeight * 0.58))
+            : Math.max(180, Math.min(Math.round(window.innerHeight * 0.46), Math.round(Math.max(188, tr.height + 136))));
+          const baseLeft = cr.width > 120 ? cr.left : tr.left;
+          const left = Math.max(pad, Math.min(window.innerWidth - w - pad, Math.round(baseLeft)));
+          const spaceBelowComposer = window.innerHeight - tr.top - pad;
+          let topTarget;
+          if (spaceBelowComposer >= h) {
+            topTarget = Math.max(pad, Math.round(tr.top));
+          } else if (cr.top >= h + pad + 8) {
+            topTarget = Math.round(cr.top - h - 8);
+          } else {
+            topTarget = Math.max(pad, Math.round(Math.max(tr.bottom + 4, cr.top + Math.min(cr.height * 0.56, tr.bottom - cr.top + 4)) - h));
+          }
 
-    this.hostEl.style.left = `${left}px`;
-    this.hostEl.style.top = `${top}px`;
-    this.hostEl.style.width = `${w}px`;
-    this.hostEl.style.height = `${h}px`;
-    this.hostEl.style.borderRadius = `${radius}px`;
-    if (this.surface?.overlaySvg) this.surface.overlaySvg.scheduleSync();
-  }
+          this.hostEl.style.left = `${left}px`;
+          this.hostEl.style.top = `${topTarget}px`;
+          this.hostEl.style.width = `${w}px`;
+          this.hostEl.style.height = `${h}px`;
+          this.hostEl.style.borderRadius = '16px';
+          syncOverlays();
+          return;
+        }
+
+        const r = this.targetEl.getBoundingClientRect();
+        const cs = window.getComputedStyle(this.targetEl);
+        const radius = Math.max(8, Math.min(18, parseFloat(cs.borderRadius) || 10));
+
+        const minW = Math.min(360, window.innerWidth - pad * 2);
+        const w = Math.max(minW, Math.min(window.innerWidth - pad * 2, Math.round(r.width)));
+        const minH = 176;
+        const maxH = Math.max(240, Math.round(window.innerHeight * 0.52));
+        const h = this._expandedHeight
+          ? Math.max(320, Math.round(window.innerHeight * 0.60))
+          : Math.max(minH, Math.min(maxH, Math.round(Math.max(r.height + 56, minH))));
+
+        const left = Math.max(pad, Math.min(window.innerWidth - w - pad, Math.round(r.left)));
+        let top;
+        if (this.dockSpec?.mode === 'force-above' && r.top >= h + pad + 8) {
+          top = Math.round(r.top - h - 8);
+        } else {
+          const desiredTop = Math.max(pad, Math.round(r.top));
+          const maxTop = Math.max(pad, window.innerHeight - h - pad);
+          top = Math.min(desiredTop, maxTop);
+        }
+
+        this.hostEl.style.left = `${left}px`;
+        this.hostEl.style.top = `${top}px`;
+        this.hostEl.style.width = `${w}px`;
+        this.hostEl.style.height = `${h}px`;
+        this.hostEl.style.borderRadius = `${radius}px`;
+        syncOverlays();
+      }
 
   _attachGeometryObservers() {
-    this._onReposition = () => this._positionHost();
-    window.addEventListener('resize', this._onReposition);
-    window.addEventListener('scroll', this._onReposition, true);
-    if (this.targetEl && typeof ResizeObserver !== 'undefined') {
-      this._resizeObs = new ResizeObserver(() => this._positionHost());
-      this._resizeObs.observe(this.targetEl);
-    }
-  }
-
+        this._onWindowResize = () => this._positionHost();
+        this._onReposition = (e) => {
+          if (e?.target && this.hostEl && (e.target === this.hostEl || this.hostEl.contains(e.target))) return;
+          if (typeof TargetTether !== 'undefined') TargetTether.getInstance().scheduleSync();
+          if (this._userDragged || this._userResized) return;
+          if (this._suppressTargetResizeUntil && Date.now() < this._suppressTargetResizeUntil) return;
+          if (this.adapter?.isListening) return;
+          this._positionHost();
+        };
+        window.addEventListener('resize', this._onWindowResize);
+        window.addEventListener('scroll', this._onReposition, true);
+        if (this.targetEl && typeof ResizeObserver !== 'undefined') {
+          this._resizeObs = new ResizeObserver(() => this._onReposition());
+          this._resizeObs.observe(this.targetEl);
+        }
+      }
   _setStatus(txt) {
     if (this.statusEl) this.statusEl.textContent = String(txt || '');
   }
@@ -736,55 +1104,112 @@ class AardvarkInlineDictation {
     });
   }
 
-  _syncToTarget(finalCommit = false) {
-    const el = this.targetEl;
-    if (!el || !el.isConnected) return;
-    const text = this._getResolvedText();
-    if (text === this._lastSyncedText && !finalCommit) return;
-
-    const tag = (el.tagName || '').toUpperCase();
-    if (tag === 'TEXTAREA' || tag === 'INPUT') {
-      const proto = tag === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-      if (desc && typeof desc.set === 'function') desc.set.call(el, text);
-      else el.value = text;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      if (finalCommit) el.dispatchEvent(new Event('change', { bubbles: true }));
-      this._lastSyncedText = text;
-      return;
-    }
-
-    if (!finalCommit) return;
-
-    const prevFocus = document.activeElement;
-    try {
-      el.focus({ preventScroll: true });
-      const sel = window.getSelection();
-      if (sel) {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        sel.removeAllRanges();
-        sel.addRange(range);
+  _syncToTarget(finalCommit = false, opts = {}) {
+      let el = this.targetEl;
+      if (el && el.isConnected) {
+        try {
+          const r = el.getBoundingClientRect();
+          if (r.width > 12 && r.height > 12) {
+            this._lastTargetRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+          }
+        } catch (_) {}
+      } else if (this._lastTargetRect) {
+        const sel = 'div.doc[contenteditable="true"], [contenteditable="true"], textarea, [role="textbox"]';
+        const rawCandidates = (this.siteAdapter?.shadowDom && typeof SiteAdapters !== 'undefined')
+          ? SiteAdapters.querySelectorAllDeep(sel, document)
+          : [...document.querySelectorAll(sel)];
+        const candidates = rawCandidates.filter(c => AardvarkInlineDictation._isVisible(c, true) && !AardvarkInlineDictation.isOwnNode(c));
+        let best = null;
+        let bestDist = 140;
+        for (const c of candidates) {
+          const r = c.getBoundingClientRect();
+          const dist = Math.hypot(r.left - this._lastTargetRect.left, r.top - this._lastTargetRect.top);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = c;
+          }
+        }
+        if (best) {
+          this.targetEl = el = best;
+        }
       }
-      const ok = document.execCommand('insertText', false, text);
-      if (!ok || (el.innerText || '').trim() !== text.trim()) {
-        el.textContent = text;
-        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
-      }
-      this._lastSyncedText = text;
-    } catch (e) {
-      try {
-        el.textContent = text;
-        el.dispatchEvent(new Event('input', { bubbles: true }));
+
+      if (!el || !el.isConnected) return { ok: false, verified: false, error: 'Target field detached' };
+      const text = this._getResolvedText();
+      if (!text && this._isRichCaretMode) return { ok: true, verified: true, method: 'empty-caret-noop' };
+      if (text === this._lastSyncedText && !finalCommit) return { ok: true, verified: true, method: 'unchanged' };
+
+      this._suppressTargetResizeUntil = Date.now() + 450;
+
+      const tag = (el.tagName || '').toUpperCase();
+      if (tag === 'TEXTAREA' || tag === 'INPUT') {
+        const proto = tag === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+        if (desc && typeof desc.set === 'function') desc.set.call(el, text);
+        else el.value = text;
+        try {
+          el.dispatchEvent(new InputEvent('input', {
+            bubbles: true,
+            composed: true,
+            inputType: text ? 'insertText' : 'deleteContentBackward',
+            data: text || null
+          }));
+        } catch (_) {
+          el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        }
+        if (finalCommit) el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
         this._lastSyncedText = text;
-      } catch (_) {}
-    } finally {
-      if (!this._destroyed && prevFocus && prevFocus !== el && prevFocus.isConnected && typeof prevFocus.focus === 'function') {
-        prevFocus.focus({ preventScroll: true });
+        return { ok: true, verified: true, method: 'value-setter', length: text.length };
       }
-    }
-  }
 
+      if (!finalCommit) return { ok: true, verified: true, method: 'deferred' };
+      if (this.siteAdapter?.deferSyncUntilCommit && !this._closing && !opts.forceSync) {
+        return { ok: true, verified: true, method: 'deferred-until-commit' };
+      }
+      if (this.surface?.isRawEditing && !this._closing) {
+        return { ok: true, verified: true, method: 'deferred-raw-edit' };
+      }
+
+      const norm = (s) => String(s || '').replace(/[\u200B\r\n\s]+/g, ' ').trim();
+      const curNorm = norm(this._readFieldText(el));
+      const wantNorm = norm(text);
+      if (!this._isRichCaretMode && wantNorm && curNorm === wantNorm && !el.classList?.contains('empty')) {
+        this._lastSyncedText = text;
+        if (opts.keepTargetFocus) {
+          try { el.focus({ preventScroll: true }); } catch (_) {}
+        }
+        return { ok: true, verified: true, method: 'already-synced', length: text.length };
+      }
+
+      const prevFocus = (typeof SiteAdapters !== 'undefined') ? SiteAdapters.getDeepActiveElement(document) : document.activeElement;
+      const shouldRestoreFocus = !this._destroyed && !this._closing && !opts.keepTargetFocus;
+      let res = { ok: false, verified: false, error: 'TargetTether unavailable' };
+      try {
+        if (typeof TargetTether !== 'undefined' && typeof TargetTether.writeToElement === 'function') {
+          if (this._isRichCaretMode) {
+            res = TargetTether.writeToElement(el, text, { mode: 'caret', savedRange: this._savedTargetRange });
+            try {
+              const sel = window.getSelection();
+              if (sel && sel.rangeCount > 0 && el.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+                this._savedTargetRange = sel.getRangeAt(0).cloneRange();
+              } else {
+                this._savedTargetRange = null;
+              }
+            } catch (_) {
+              this._savedTargetRange = null;
+            }
+          } else {
+            res = TargetTether.writeToElement(el, text, { mode: 'replace' });
+          }
+          if (res?.ok) this._lastSyncedText = text;
+        }
+      } finally {
+        if (shouldRestoreFocus && prevFocus && prevFocus !== el && prevFocus.isConnected && typeof prevFocus.focus === 'function') {
+          prevFocus.focus({ preventScroll: true });
+        }
+      }
+      return res;
+    }
   async _copyText(btn) {
     const text = this._getResolvedText();
     if (!text) return;
@@ -803,32 +1228,127 @@ class AardvarkInlineDictation {
   }
 
   destroy(opts = {}) {
-      if (this._destroyed) return;
-      if (opts.syncFinal) this._syncToTarget(true);
-      this._destroyed = true;
-      if (this._onVocabMsg) {
-        window.removeEventListener('message', this._onVocabMsg);
-        this._onVocabMsg = null;
+        if (this._destroyed) return;
+        this._closing = true;
+
+        const log = (ev, data = {}) => {
+          try {
+            window.__lunoDictationLog = window.__lunoDictationLog || [];
+            window.__lunoDictationLog.push({ t: new Date().toISOString().slice(11, 23), ev, ...data });
+            if (window.__lunoDictationLog.length > 40) window.__lunoDictationLog.shift();
+          } catch (_) {}
+        };
+
+        let finalText = '';
+        let syncRes = null;
+        const hadTarget = Boolean(this.targetEl);
+        const targetWasRichCaret = Boolean(this._isRichCaretMode);
+
+        if (opts.syncFinal && hadTarget) {
+          try {
+            if (this.voiceEditor?.isEditing && this.voiceEditor.editSession) {
+              const ses = this.voiceEditor.editSession;
+              const pending = typeof ses.typedBuffer === 'string'
+                ? ses.typedBuffer.trim()
+                : [...(ses.committedParts || []), ses.lastInterimBody].filter(Boolean).join(' ').trim();
+              if (pending) this.voiceEditor.commitEdit(pending);
+              else this.voiceEditor.cancelEdit('Closed');
+            }
+          } catch (_) {}
+          try { if (this.surface?.isRawEditing) this.surface.exitRawEdit(); } catch (_) {}
+          try { this.lattice?.finalizeAll?.(); } catch (_) {}
+
+          finalText = this._getResolvedText();
+          if (finalText) {
+            try { this.surface?.pushDraftHistory?.(finalText, 'sent'); } catch (_) {}
+          }
+          syncRes = this._syncToTarget(true, { keepTargetFocus: Boolean(opts.focusTarget) });
+          log('destroy-sync', {
+            hadTarget,
+            richCaret: targetWasRichCaret,
+            textLen: finalText.length,
+            textSample: finalText.slice(0, 60),
+            targetConnected: Boolean(this.targetEl?.isConnected),
+            targetCls: String(this.targetEl?.className || '').slice(0, 50),
+            syncRes,
+            domAfterSync: this.targetEl ? String(this.targetEl.innerText || this.targetEl.value || '').slice(0, 80) : null
+          });
+        }
+
+        const tgt = this.targetEl;
+        const hostRef = this.hostEl;
+        this._destroyed = true;
+
+        if (typeof TargetTether !== 'undefined') {
+          try { TargetTether.getInstance().detachVisualTether(hostRef); } catch (_) {}
+        }
+        if (this._onVocabMsg) {
+          window.removeEventListener('message', this._onVocabMsg);
+          this._onVocabMsg = null;
+        }
+        if (typeof DictationTimelineDrawer !== 'undefined' && DictationTimelineDrawer._instance?.lattice === this.lattice) {
+          DictationTimelineDrawer._instance.close();
+        }
+        if (this._pickerCleanup) this._pickerCleanup();
+        if (this._syncRaf) cancelAnimationFrame(this._syncRaf);
+        if (this._resizeObs) this._resizeObs.disconnect();
+        if (this._onWindowResize) {
+          window.removeEventListener('resize', this._onWindowResize);
+          this._onWindowResize = null;
+        }
+        if (this._onReposition) {
+          window.removeEventListener('scroll', this._onReposition, true);
+          this._onReposition = null;
+        }
+        if (this._unsubLattice) this._unsubLattice();
+        if (this._unsubPolicy) this._unsubPolicy();
+        try { this.adapter?.destroy?.(); } catch (e) {}
+        try { this.surface?.destroy?.(); } catch (e) {}
+        if (this.hostEl) this.hostEl.remove();
+
+        if (opts.focusTarget && tgt && tgt.isConnected) {
+          try { tgt.focus({ preventScroll: true }); } catch (e) {}
+        }
+
+        const rescueToClipboard = (reason) => {
+          if (!finalText) return;
+          try { navigator.clipboard?.writeText?.(finalText).catch(() => {}); } catch (_) {}
+          const toast = document.createElement('div');
+          toast.setAttribute('data-style-exclude', 'true');
+          toast.setAttribute('data-aardvark-ignore', 'true');
+          toast.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:2147483647;padding:9px 15px;border-radius:10px;background:rgba(15,23,42,0.96);border:1.5px solid #f59e0b;color:#fef3c7;font-family:system-ui,-apple-system,sans-serif;font-size:12.5px;font-weight:600;box-shadow:0 12px 32px rgba(0,0,0,0.75);pointer-events:auto;';
+          toast.textContent = `⚠️ ${reason} — copied your text to clipboard (Cmd/Ctrl+V to paste)`;
+          document.body.appendChild(toast);
+          setTimeout(() => toast.remove(), 5500);
+        };
+
+        if (opts.syncFinal && hadTarget && finalText) {
+          if (!syncRes?.ok) {
+            rescueToClipboard('Target comment box did not accept text');
+          } else if (tgt && tgt.isContentEditable && !targetWasRichCaret) {
+            const wantHead = finalText.replace(/[\u200B\r\n\s]+/g, ' ').trim().slice(0, 20);
+            setTimeout(() => {
+              if (!tgt.isConnected) {
+                log('post-check-detached', { textLen: finalText.length });
+                rescueToClipboard('Comment box closed after Done');
+                return;
+              }
+              const cur = String(tgt.innerText || tgt.textContent || '').replace(/[\u200B\r\n\s]+/g, ' ').trim();
+              if (wantHead && !cur.includes(wantHead)) {
+                const retry = typeof TargetTether !== 'undefined'
+                  ? TargetTether.writeToElement(tgt, finalText, { mode: 'replace' })
+                  : { ok: false };
+                log('post-check-cleared-retry', { curBeforeRetry: cur.slice(0, 60), retry });
+                if (!retry?.ok) {
+                  rescueToClipboard('Site cleared the comment box after Done');
+                }
+              } else {
+                log('post-check-ok', { curSample: cur.slice(0, 60) });
+              }
+            }, 220);
+          }
+        }
       }
-      if (typeof DictationTimelineDrawer !== 'undefined' && DictationTimelineDrawer._instance?.lattice === this.lattice) {
-        DictationTimelineDrawer._instance.close();
-      }
-      if (this._pickerCleanup) this._pickerCleanup();
-      if (this._syncRaf) cancelAnimationFrame(this._syncRaf);
-      if (this._resizeObs) this._resizeObs.disconnect();
-      if (this._onReposition) {
-        window.removeEventListener('resize', this._onReposition);
-        window.removeEventListener('scroll', this._onReposition, true);
-      }
-      if (this._unsubLattice) this._unsubLattice();
-      if (this._unsubPolicy) this._unsubPolicy();
-      try { this.adapter?.destroy?.(); } catch (e) {}
-      try { this.surface?.destroy?.(); } catch (e) {}
-      if (this.hostEl) this.hostEl.remove();
-      if (opts.focusTarget && this.targetEl && this.targetEl.isConnected) {
-        try { this.targetEl.focus({ preventScroll: true }); } catch (e) {}
-      }
-    }
 }
 
 AardvarkInlineDictation.installFocusTracker();

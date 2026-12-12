@@ -1,0 +1,77 @@
+<article class="luno-dictation-roadmap">
+  <h1>🗺️ LunoExtension — Master Vision, Architecture &amp; Multi-Track Handoff</h1>
+  <p>
+    <strong>Purpose:</strong> Durable architectural &amp; product handoff across focused threads. Develop all tools together
+    inside unified <code>LunoExtension/</code> while keeping features modular so slim Chrome Web Store builds
+    (e.g., <strong>Quora / Dictation-only</strong>) can be generated cleanly from the same codebase.
+  </p>
+
+  <h2>✅ Already Landed &amp; Live-Verified in <code>LunoExtension/</code></h2>
+  <ul>
+    <li><strong>Core Lattice Dictation (<code>Library/</code> → staged to <code>LunoExtension/vendor/dictation/</code>):</strong>
+      <ul>
+        <li><code>DictationPolicy.js</code>: 10/10 automated tests passing — zero double periods (<code>..</code>, <code>.,</code>, <code>?.</code>, raw ASR <code>.</code>, joint+spoken dupes), preserves <code>...</code> ellipses, auto-capitalizes after ASR-attached sentence periods.</li>
+        <li><code>LatticeSurface.js</code>: Instant zero-shift word-alternatives popover (8px below word, auto-focused input, <code>↓/↑/Enter/Esc</code> keyboard flow), whole-word drag selection into <code>softRange</code> (no character-selection fight), blank-line click selects <code>¶</code> break cleanly, <code>🗑️ Delete line break</code> popover button, mid-doc <code>Enter</code> stays in place, safe <code>dblclick</code> guard.</li>
+      </ul>
+    </li>
+    <li><strong>Multi-Site Dictation &amp; Tether Foundation (<code>features/SiteAdapters.js</code> v1.4.0, <code>TargetTether.js</code>, <code>AardvarkInlineDictation.js</code>):</strong>
+      <ul>
+        <li>Live-verified across <strong>Quora</strong>, <strong>Google AI Studio</strong>, <strong>Claude</strong>, <strong>ChatGPT</strong>, <strong>Grok</strong> (<code>grok.com</code> + X's embedded <code>fieldset[data-grok-composer]</code>), <strong>X/Twitter</strong>, <strong>Reddit</strong> (Shadow DOM + Lexical anti-duplicate single-pass write + deferred commit), <strong>Instagram</strong> (<code>18px</code> comment box), <strong>YouTube</strong> comments, and <strong>Gmail</strong>.</li>
+        <li>Draggable toolbar in all modes (double-click to re-dock), <code>↕️</code> expand toggle, right-click context menus, site-accented <code>🎙️</code> pill, and foundational SVG Bézier tether in <code>TargetTether.js</code> (currently active for pinned Floating Pad targets; drag-away tether for attached fields scheduled in Track A).</li>
+      </ul>
+    </li>
+    <li><strong>YouTube → AardvarkPlaylist Bridge Migrated into <code>LunoExtension/</code>:</strong>
+      <code>config.js</code>, <code>services/YouTubeService.js</code>, <code>content/PlayerBridge.js</code>, upgraded <code>content/YouTubeContent.js</code> (live-verified: 60+ <code>▶</code> buttons across modern camelCase <code>yt-lockup-view-model</code> Home/Watch sidebar, Watch Header, and modern <code>ytm-shorts-lockup-view-model</code> Shorts), plus popup quick-launch &amp; Localhost :8080 toggle.</li>
+    <li><strong>Luno Protocol Index Updated:</strong> <code>Luno/app/LunoPromptInstructions.js</code> now uses <strong>Local Node</strong> (<code>RUN: SERVER</code>) / <strong>Browser Live</strong> (<code>RUN: CLIENT</code>) terminology and includes compact demand-paged pointers to <code>Luno/docs/LunoWebAndGlbScrapingDoc.js</code> (Web + GLB scraping) and site blueprints.</li>
+  </ul>
+
+  <h2>📦 Legacy Migration Ledger (What's Still Outside <code>LunoExtension/</code>)</h2>
+  <ul>
+    <li><strong><code>QuoraToys/</code> (Web App — Single Source of Truth):</strong> <code>QuoraToys/</code> is the main web application; sibling <code>QuoraToysExtension/</code> was only an early unfinished scaffold. All extension integration goes directly into <code>LunoExtension/</code> by staging shared files from <code>QuoraToys/js/</code> → <code>LunoExtension/vendor/studio/</code> (already wired in <code>luno.json</code>).</li>
+    <li><strong><code>AardvarkExtension/</code> (Legacy — Remaining Unmigrated Tools):</strong>
+      <ul>
+        <li><code>content/GoogleContent.js</code> — YouTube <code>▶</code> AardvarkPlaylist buttons on Google Search results (Track C).</li>
+        <li><code>features/Aardvark.js</code>, <code>AardvarkOverlay.js</code>, <code>AardvarkActions.js</code>, <code>AardvarkRadialMenu.js</code>, <code>AardvarkStyleEditor.js</code> — Aardvark DOM Inspector &amp; isolator (Track D).</li>
+        <li><code>features/VideoLooper.js</code> (+ <code>VideoController.js</code>, <code>TimelineUI.js</code>, <code>SegmentManager.js</code>, <code>LooperKeystrokeHandler.js</code>) — A/B video looper (Track D).</li>
+        <li><code>BookMarksOrganizer/</code> + <code>services/BookmarkService.js</code> — Bookmarks organizer (Track D, optional).</li>
+        <li><code>features/LlmHelper.js</code> / <code>LlmHelperUI.js</code> — Being superseded by the new AI Studio Companion (Track B).</li>
+        <li><em>Retired:</em> <code>features/DrawingTool.js</code> (replaced by <code>QuoraToys/js/QuoraMinimalStudio.js</code>), old <code>Dictation*</code> &amp; <code>YouTubeContent.js</code> (already upgraded &amp; migrated into <code>LunoExtension/</code>).</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h2>🤖 Track B (Recommended First Fresh Thread!) — Google AI Studio Companion</h2>
+  <p><em>Luno Visibility Set:</em> <code>aistudio-companion</code> · <em>Blueprint:</em> <code>Luno/docs/teleport/sites/aistudio-dom-architecture.html</code></p>
+  <ul>
+    <li><strong>Zero-Open Code Inspection (Verified Possible!):</strong> Even when AI Studio collapses code blocks by default (<code>aria-expanded="false"</code>, showing <em>"Generating code"</em>), <code>#cdk-accordion-child-N &gt; div &gt; pre &gt; code</code> is <strong>already mounted in the DOM</strong>. Count exact LOC, detect Luno HTML containers (<code>&lt;script data-file&gt;</code>, <code>&lt;template&gt;</code>, <code>&lt;style&gt;</code>), and copy code without expanding panels.</li>
+    <li><strong>Per-Response Navigator &amp; Broken-Fence Recovery:</strong> Floating/docked drawer listing every <code>ms-chat-turn</code> response with block count, total LOC, container targets, and 1-click Copy Code / Copy Whole Response Markdown (auto-handling split/broken backtick fences) / Jump to Turn.</li>
+    <li><strong>Anti-Lag Turn Collapser:</strong> Collapse older <code>ms-chat-turn</code> bodies (<code>content-visibility: auto</code> / summary headers) so 30–50 turn AI Studio tabs stay responsive.</li>
+    <li><strong>CSP Constraint:</strong> AI Studio enforces <code>require-trusted-types-for 'script'</code> — use pure <code>createElement</code> / <code>textContent</code> / Shadow DOM (never <code>innerHTML</code>).</li>
+  </ul>
+
+  <h2>📺 Track C — Universal YouTube → AardvarkPlaylist Everywhere</h2>
+  <p><em>Luno Visibility Set:</em> <code>youtube-everywhere</code> · <em>Blueprint:</em> <code>Luno/docs/teleport/sites/youtube-dom-architecture.html</code></p>
+  <ul>
+    <li>Port &amp; live-scrape-upgrade <code>AardvarkExtension/content/GoogleContent.js</code> for YouTube results on <strong>Google Search</strong>.</li>
+    <li>Detect <strong>embedded YouTube videos &amp; links on Quora</strong> (and any site: <code>iframe[src*="youtube.com/embed/"]</code>, <code>youtube-nocookie.com</code>, <code>a[href*="youtube.com/watch"]</code>, <code>youtu.be/</code>) and attach a subtle <code>▶</code> AardvarkPlaylist button.</li>
+    <li>Audit remaining YouTube surfaces (Search, Subscriptions, Channel Videos, Playlists).</li>
+  </ul>
+
+  <h2>🎨 Track D — QuoraToys On-Page Image Studio &amp; Legacy Aardvark Consolidation</h2>
+  <p><em>Luno Visibility Set:</em> <code>studio-merge</code></p>
+  <ul>
+    <li>Wire on-page <strong>Image Picker / Right-Click "✨ Edit Image in QuoraToys Studio"</strong> + CORS-free background fetch launching the already-staged <code>QuoraMinimalStudio</code> (<code>LunoExtension/vendor/studio/*</code>) directly over any webpage image (especially Quora!).</li>
+    <li>Fold in remaining desired tools from <code>AardvarkExtension/</code> (DOM Inspector, VideoLooper) so <code>AardvarkExtension</code> can be permanently retired.</li>
+    <li>Add modular packaging profiles to <code>scripts/stage.js</code> (<code>full</code> vs <code>dictation-only</code> / <code>quora-lite</code> for Chrome Web Store release).</li>
+  </ul>
+
+  <h2>🎯 Track A — Dictation Smoothness, Tether Box UX &amp; Global Mic Relay</h2>
+  <p><em>Luno Visibility Set:</em> <code>dictation-debug</code></p>
+  <ul>
+    <li><strong>Anti-Jerk Interim Shrink Debounce (<code>Library/DictationLattice.js</code> / <code>DictationEngineAdapter.js</code>):</strong> Smooth out jerky partial ASR updates where an interim result temporarily drops earlier words (e.g., partial tail-only packet) and then snaps back longer. Apply growing or equal-length interim updates immediately, but <strong>debounce shrinking interim updates (~1.5–2.5s)</strong> — canceling the shrink immediately if a longer update arrives, while still allowing legitimate short re-interpretations (e.g., <em>"YouTube"</em> → <em>"U2"</em>) or explicit final results / backspaces to settle cleanly without visual thrashing.</li>
+    <li><strong>Attached Drag-Away Bézier Tether &amp; Target Ring (<code>AardvarkInlineDictation.js</code> + <code>TargetTether.js</code>):</strong> Wire the glowing animated SVG Bézier curve and highlighted target ring (or saved caret indicator in Quora rich answers / Gmail) to stay connected whenever the user drags an attached dictation box away from its target field (double-click bar to snap back).</li>
+    <li><strong>Snug Initial Fit, Roomier Area &amp; Downward Growth:</strong> Fit neatly over the active dictation field by default, allow roomier dictation height, and prefer <strong>expanding downward</strong> (when viewport space allows) instead of upward so content above the input stays uncovered.</li>
+    <li>Polish Quora image-safe answer dictation (plus optional experimental inline DOM-push mode isolated from React).</li>
+    <li>One-time global microphone permission via extension-origin speech relay (<code>chrome-extension://&lt;id&gt;/mic.html</code> + <code>chrome.runtime</code> port).</li>
+  </ul>
+</article>

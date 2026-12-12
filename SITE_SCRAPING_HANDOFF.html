@@ -1,0 +1,46 @@
+<article class="luno-ext-handoff">
+  <h1>🕸️ LunoExtension — Live Scraping, Dictation &amp; Multi-Tool Handoff</h1>
+  <p>
+    <strong>Scope:</strong> Unified Chrome MV3 extension (<code>LunoExtension/</code>) + core Lattice engine (<code>Library/</code>) + site blueprints (<code>Luno/docs/teleport/sites/</code>).
+    Use <strong>Browser Live</strong> (<code>RUN: CLIENT</code>) with <code>luno.ext(...)</code> to inspect/probe live Chrome tabs,
+    <strong>Local Node</strong> (<code>RUN: SERVER</code>) / <code>luno.server(code, input)</code> for disk recon, unit tests &amp; staging,
+    and <code>luno.outbox(title, data)</code> to stage compact results.
+    See <code>LunoExtension/DICTATION_ROADMAP.html</code> for all 4 active product tracks (Quora Dictation, AI Studio Companion, Universal YouTube-to-Playlist, QuoraToys Image Studio).
+  </p>
+
+  <h2>1. Focused Visibility Sets (Pick ONE Per Fresh Thread!)</h2>
+  <ul>
+    <li><code>dictation-debug</code> — Core dictation + multi-site adapters + Quora/AI Studio blueprints.</li>
+    <li><code>aistudio-companion</code> — Ultra-lean set for building the AI Studio Code-Block/Response Indexer &amp; Lag Reducer.</li>
+    <li><code>youtube-everywhere</code> — Ultra-lean set for extending YouTube <code>▶</code> AardvarkPlaylist buttons to Google Search &amp; Quora embeds.</li>
+    <li><code>studio-merge</code> — Ultra-lean set for wiring <code>QuoraMinimalStudio</code> on-page image editing + retiring legacy extensions.</li>
+  </ul>
+
+  <h2>2. Live Tab RPC Bridge (<code>luno.ext(op, args, opts)</code> in <code>RUN: CLIENT</code>)</h2>
+  <ul>
+    <li><strong>Target a tab:</strong> pass <code>opts = { tabId }</code> or <code>{ urlMatch: 'quora.com' }</code> (or <code>'aistudio.google.com'</code>, <code>'youtube.com'</code>, <code>'claude.ai'</code>, etc.).</li>
+    <li><strong>Dictation Flight Recorder:</strong> <code>getDictationDiagnostics</code> — returns <code>badgeCount</code>, <code>hostCount</code>, <code>pickerCount</code>, <code>activeElement</code>, live <code>AardvarkInlineDictation._instance</code> state, and the last 40 events in <code>window.__lunoDictationLog</code>.</li>
+    <li><strong>Discovery &amp; DOM Recon:</strong> <code>listTabs</code>, <code>getPageSummary</code>, <code>scrapeStructure</code>, <code>findEditables</code> (pierces Shadow DOM), <code>outline</code>, <code>tree</code>, <code>ancestors</code>, <code>walkDom</code>, <code>findText</code>, <code>queryElements</code>.</li>
+    <li><strong>Site-Specific &amp; AI Studio:</strong> <code>extractQuoraFeed</code>, <code>extractTurns</code>, <code>inspectCodeBlocks</code>, <code>readCodeBlock</code>, <code>toggleCodeBlock</code>.</li>
+    <li><strong>Live Interaction:</strong> <code>highlight</code>, <code>unhighlight</code>, <code>showPopupBox</code>, <code>hidePopupBox</code>, <code>fillTextField</code>, <code>clickElement</code>, <code>scroll</code>, <code>autoScroll</code>, <code>watchMutations</code>, <code>launchDictation</code>, <code>pipe</code>.</li>
+  </ul>
+
+  <h2>3. Editing, Staging &amp; Reload Rules (Critical)</h2>
+  <ul>
+    <li><strong>NEVER edit <code>LunoExtension/vendor/*</code> directly.</strong> Edit sources in <code>Library/</code> or <code>QuoraToys/js/</code>, then stage via <strong>Local Node</strong> (<code>RUN: SERVER</code>):
+      <pre>const path = require('path');
+const LunoExtensionStager = require(path.join(env.webRootDir, 'LunoExtension/scripts/stage.js'));
+return LunoExtensionStager.stage(env.webRootDir, path.join(env.webRootDir, 'LunoExtension'));</pre>
+    </li>
+    <li><strong>Reload workflow:</strong> Reload <strong>Luno Dictation &amp; Power Tools</strong> in <code>chrome://extensions</code>, then refresh (<code>Cmd+R</code>) both the target tab and the Luno tab so <code>luno.ext</code> reconnects cleanly.</li>
+    <li><strong>Legacy Extensions:</strong> Keep legacy <code>AardvarkExtension</code> disabled — dictation AND YouTube → AardvarkPlaylist are now live inside <code>LunoExtension</code>.</li>
+  </ul>
+
+  <h2>4. Verified Site Blueprints (<code>Luno/docs/teleport/sites/</code>)</h2>
+  <ul>
+    <li><code>quora-dom-architecture.html</code> — Quora <code>div.doc</code> comments &amp; image-safe answers.</li>
+    <li><code>aistudio-dom-architecture.html</code> — AI Studio Angular layout, <code>ms-chat-turn</code>, collapsed <code>#cdk-accordion-child-N</code> DOM code reading, broken-fence detection, Trusted Types CSP.</li>
+    <li><code>llm-chat-dom-architecture.html</code> — Claude (Tiptap/ProseMirror), ChatGPT (Octane textarea/ProseMirror), X &amp; embedded Grok drawer (<code>fieldset[data-grok-composer]</code> Lexical), Gmail.</li>
+    <li><code>youtube-dom-architecture.html</code> — Modern camelCase <code>yt-lockup-view-model</code> (Home + Watch sidebar), <code>ytm-shorts-lockup-view-model</code> Shorts, Watch Header, and Comment Box.</li>
+  </ul>
+</article>

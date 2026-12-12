@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Luno Dictation & Power Tools",
-  "version": "1.0.0",
-  "description": "Universal Lattice Voice Dictation with Target-Drop Pin, LLM Site Structure Scraper, Aardvark Inspector & QuoraToys Studio.",
+  "version": "1.2.0",
+  "description": "Universal Lattice Voice Dictation with Target-Drop Pin, AI Studio Companion, LLM Site Structure Scraper, YouTube-to-AardvarkPlaylist Bridge & QuoraToys Studio.",
   "permissions": [
     "tabs",
     "activeTab",
@@ -33,12 +33,50 @@
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
+      "matches": [
+        "<all_urls>"
+      ],
       "js": [
+        "features/SiteAdapters.js",
         "content/DictationFieldBadge.js",
+        "features/TargetTether.js",
         "features/SiteBridge.js"
       ],
       "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "*://aistudio.google.com/*"
+      ],
+      "js": [
+        "content/AiStudioCompanion.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "*://*.youtube.com/*"
+      ],
+      "js": [
+        "config.js",
+        "content/YouTubeContent.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "*://localhost/*",
+        "*://127.0.0.1/*",
+        "*://*.github.io/*"
+      ],
+      "js": [
+        "config.js",
+        "content/PlayerBridge.js"
+      ],
+      "run_at": "document_start",
       "all_frames": false
     }
   ],
@@ -50,7 +88,9 @@
         "features/*",
         "images/*"
       ],
-      "matches": ["<all_urls>"]
+      "matches": [
+        "<all_urls>"
+      ]
     }
   ]
 }
