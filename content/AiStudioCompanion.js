@@ -15,38 +15,38 @@ class AiStudioCompanion {
   }
 
   static parseContainers(codeText) {
-    const src = String(codeText || '');
-    const out = [];
-    const tagRe = /<(script|template|style|svg)\b([^>]*)>/gi;
-    let m;
-    while ((m = tagRe.exec(src)) !== null) {
-      const tag = m[1].toLowerCase();
-      const attrStr = m[2] || '';
-      const getAttr = (name) => {
-        const am = attrStr.match(new RegExp(`\\b${name}\\s*=\\s*["']([^"']+)["']`, 'i'));
-        return am ? am[1] : null;
-      };
-      const file = getAttr('data-file');
-      const type = getAttr('type');
-      const action = getAttr('data-action');
-      const method = getAttr('data-method');
-      const kind = getAttr('data-kind');
-      if (!file && type !== 'application/luno-request') continue;
+      const src = String(codeText || '');
+      const out = [];
+      const tagRe = /<(script|template|style|svg)\b([^>]*)>/gi;
+      let m;
+      while ((m = tagRe.exec(src)) !== null) {
+        const tag = m[1].toLowerCase();
+        const attrStr = m[2] || '';
+        const getAttr = (name) => {
+          const am = attrStr.match(new RegExp(`\\b${name}\\s*=\\s*["']([^"']+)["']`, 'i'));
+          return am ? am[1] : null;
+        };
+        const file = getAttr('data-file');
+        const type = getAttr('type');
+        const action = getAttr('data-action');
+        const method = getAttr('data-method');
+        const kind = getAttr('data-kind');
+        if (!file && type !== 'application/luno-request') continue;
 
-      const shortName = file ? (file.includes('/') ? file.split('/').pop() : file) : 'request';
-      let badge = '📄';
-      if (type === 'application/luno-request') badge = '🤖';
-      else if (action === 'run-server' || file === 'RUN: SERVER') badge = '⚡';
-      else if (action === 'run-client' || file === 'RUN: CLIENT') badge = '🌐';
-      else if (action === 'patch') badge = '🔧';
-      else if (tag === 'template') badge = '🧩';
-      else if (tag === 'style') badge = '🎨';
+        const shortName = file ? (file.includes('/') ? file.split('/').pop() : file) : 'request';
+        let badge = '📄';
+        if (type === 'application/luno-request') badge = '🤖';
+        else if (action === 'run-server' || file === 'RUN: SERVER') badge = '⚡';
+        else if (action === 'run-luno' || file === 'RUN: LUNO') badge = '🌙';
+        else if (action === 'run-app' || /^RUN:\s*APP/i.test(file || '')) badge = '📱';
+        else if (action === 'patch') badge = '🔧';
+        else if (tag === 'template') badge = '🧩';
+        else if (tag === 'style') badge = '🎨';
 
-      out.push({ tag, file, shortName, action, method, kind, type, badge });
+        out.push({ tag, file, shortName, action, method, kind, type, badge });
+      }
+      return out;
     }
-    return out;
-  }
-
   static analyzeCodeBlock(codeText, meta = {}) {
     const raw = String(codeText || '').trim();
     const lines = raw ? raw.split(/\r?\n/).length : 0;

@@ -1,7 +1,7 @@
 {
   "name": "LunoExtension",
-  "version": "1.1.0",
-  "description": "Unified Chrome MV3 Extension: Lattice Inline Dictation, Visual Target Pin, Site Scraper (SiteBridge), YouTube-to-AardvarkPlaylist Bridge, QuoraToys Studio & AI Studio Companion",
+  "version": "1.2.0",
+  "description": "Unified Chrome MV3 Extension: Lattice Inline Dictation, Visual Target Pin, Site Scraper (SiteBridge), YouTube-to-AardvarkPlaylist Bridge, VideoLooper, QuoraToys Studio & AI Studio Companion",
   "type": "luno-chrome-extension",
   "stageDir": "vendor",
   "stageMap": [
@@ -48,6 +48,35 @@
     {
       "from": "Luno/teleport/LunoTeleportAgentSrc.js",
       "to": "vendor/teleport/LunoTeleportAgentSrc.js"
+    },
+    {
+      "from": "Looper/js/VideoSegment.js",
+      "to": "vendor/looper/VideoSegment.js"
+    },
+    {
+      "from": "Looper/js/SegmentManager.js",
+      "to": "vendor/looper/SegmentManager.js"
+    },
+    {
+      "from": "Looper/js/TimelineUI.js",
+      "to": "vendor/looper/TimelineUI.js"
+    },
+    {
+      "from": "Looper/js/VideoController.js",
+      "to": "vendor/looper/VideoController.js"
+    },
+    {
+      "from": "Looper/js/LooperKeystrokeHandler.js",
+      "to": "vendor/looper/LooperKeystrokeHandler.js"
+    },
+    {
+      "from": "Looper/js/VideoLooper.js",
+      "to": "vendor/looper/VideoLooper.js"
+    },
+    {
+      "from": "Looper/js/LoopScriptEngine.js",
+      "to": "vendor/looper/LoopScriptEngine.js",
+      "optional": true
     },
     {
       "from": "QuoraToys/js/QuoraMinimalStudio.js",
@@ -133,6 +162,19 @@
       "files": [
         "SITE_SCRAPING_HANDOFF.html",
         "DICTATION_ROADMAP.html",
+        "manifest.json",
+        "background.js",
+        "popup.html",
+        "popup.js",
+        "luno.json",
+        "scripts/stage.js"
+      ]
+    },
+    "looper-merge": {
+      "description": "VideoLooper migration: Looper app core engine + LunoExtension integration & auto video detector",
+      "trimMode": "full",
+      "libraryMode": "none",
+      "files": [
         "manifest.json",
         "background.js",
         "popup.html",
