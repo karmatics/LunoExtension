@@ -623,43 +623,304 @@ var SiteBridge = globalThis.SiteBridge = class SiteBridge {
     return { ok: true, clicked: this._cssPath(el) };
   }
 
-  scroll({ selector = null, index = 0, top = null, byY = null, toTop = false, toBottom = false, block = 'center', behavior = 'smooth' } = {}) {
-      const isTargetingElement = Boolean(selector && top === null && byY === null && !toTop && !toBottom);
-      if (isTargetingElement) {
-        const matches = [...document.querySelectorAll(selector)];
-        const el = matches[Math.max(0, Math.min(matches.length - 1, Number(index) || 0))];
-        if (!el) return { ok: false, error: `Not found: ${selector}` };
-        el.scrollIntoView({ behavior, block });
-        return { ok: true, totalMatches: matches.length, index: Number(index) || 0, scrolledIntoView: this._cssPath(el) };
-      }
+  scroll({
+        maxTurns = 10,
+        maxProseChars = 900,
+        maxCodeBlocks = 6,
+        maxCodeChars = 160,
+        includeThought = false,
+        onlyRole = null
+      } = {}) {
+        const turnEls = [...document.querySelectorAll('ms-chat-turn, article[data-testid*="conversation-turn"]')];
+        const recent = turnEls.slice(-maxTurns).reverse();
+        const out = [];
 
-      let scroller = selector ? document.querySelector(selector) : null;
-      if (!scroller) {
-        const candidates = [...document.querySelectorAll('ms-autoscroll-container, main, [role="main"]')];
-        scroller = candidates.find(el => el.scrollHeight > el.clientHeight + 20) || null;
-      }
+        for (let i = 0; i < recent.length; i++) {
+          const el = recent[i];
+          const isThoughtTurn = Boolean(el.querySelector('ms-thought-chunk, ms-agent-activity-steps') && !el.querySelector('ms-text-chunk p, ms-code-block'));
+          if (!includeThought && isThoughtTurn) continue;
 
-      if (scroller) {
-        if (toTop) scroller.scrollTo({ top: 0, behavior });
-        else if (toBottom) scroller.scrollTo({ top: scroller.scrollHeight, behavior });
-        else if (typeof byY === 'number') scroller.scrollBy({ top: byY, behavior });
-        else if (typeof top === 'number') scroller.scrollTo({ top, behavior });
+          let role = el.getAttribute('data-turn-role') ||
+            el.querySelector('[data-turn-role]')?.getAttribute('data-turn-role') ||
+            (el.classList.contains('user-turn') ? 'User' : (el.classList.contains('agent-turn') ? 'Model' : 'unknown'));
+          if (onlyRole && role.toLowerCase() !== String(onlyRole).toLowerCase()) continue;
+
+          // Dedupe code blocks: prefer ms-code-block, fall back to standalone <pre>
+          const msCodeBlocks = [...el.querySelectorAll('ms-code-block')];
+          const codeContainers = msCodeBlocks.length
+            ? msCodeBlocks
+            : [...el.querySelectorAll('pre')].filter(p => !p.closest('ms-code-block'));
+
+          const codeBlocks = codeContainers.slice(0, maxCodeBlocks).map(c => {
+            const hdr = c.querySelector('mat-expansion-panel-header');
+            const body = c.querySelector('pre, code') || c;
+            const txt = (body.textContent || '').trim();
+            const expanded = hdr ? hdr.getAttribute('aria-expanded') !== 'false' : true;
+            return {
+              css: this._cssPath(c),
+              expanded,
+              chars: txt.length,
+              hasLunoDataFile: /data-file\s*=\s*["']/.test(txt),
+              preview: txt.slice(0, maxCodeChars)
+            };
+          });
+
+          // Extract prose text excluding code blocks, action toolbars & thought traces
+          const clone = el.cloneNode(true);
+          clone.querySelectorAll('ms-code-block, pre, ms-thought-chunk, ms-agent-activity-steps, .turn-footer, button, mat-icon').forEach(n => n.remove());
+          const proseRaw = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+
+          out.push({
+            fromEndIndex: i,
+            id: el.id || null,
+            role,
+            proseChars: proseRaw.length,
+            prosePreview: proseRaw.slice(0, maxProseChars),
+            proseTruncated: proseRaw.length > maxProseChars,
+            codeBlockCount: codeContainers.length,
+            codeBlocks
+          });
+        }
+
         return {
-          ok: true,
-          target: this._cssPath(scroller),
-          scrollTop: Math.round(scroller.scrollTop),
-          scrollHeight: scroller.scrollHeight,
-          clientHeight: scroller.clientHeight
+          totalTurnsInDom: turnEls.length,
+          returned: out.length,
+          turnsReversed: out
         };
       }
 
-      if (toTop) window.scrollTo({ top: 0, behavior });
-      else if (toBottom) window.scrollTo({ top: document.documentElement.scrollHeight, behavior });
-      else if (typeof byY === 'number') window.scrollBy({ top: byY, behavior });
-      else if (typeof top === 'number') window.scrollTo({ top, behavior });
-      return { ok: true, target: 'window', scrollY: Math.round(window.scrollY), scrollHeight: document.documentElement.scrollHeight };
-    }
+  async autoScroll({ selector = null, stepPx = 650, pauseMs = 350, maxSteps = 10, direction = 'down', collectSelector = null, maxCollect = 80 } = {}) {
+        this._autoScrollStop = false;
+        let scroller = selector ? document.querySelector(selector) : null;
+        if (!scroller) {
+          const candidates = [...document.querySelectorAll('ms-autoscroll-container, main, [role="main"]')];
+          scroller = candidates.find(el => el.scrollHeight > el.clientHeight + 20) || null;
+        }
 
+        const getTop = () => scroller ? scroller.scrollTop : window.scrollY;
+        const getMax = () => scroller ? Math.max(0, scroller.scrollHeight - scroller.clientHeight) : Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        const delta = (direction === 'up' ? -1 : 1) * Math.abs(Number(stepPx) || 650);
+
+        const seenKeys = new Set();
+        const collected = [];
+        const harvest = () => {
+          if (!collectSelector) return;
+          for (const el of document.querySelectorAll(collectSelector)) {
+            if (collected.length >= maxCollect) break;
+            const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            const key = (el.id || '') + '::' + txt.slice(0, 80);
+            if (!txt || seenKeys.has(key)) continue;
+            seenKeys.add(key);
+            collected.push(this._describeNode(el, { includeXpath: false, maxText: 140 }));
+          }
+        };
+
+        harvest();
+        const startY = Math.round(getTop());
+        let stepsTaken = 0;
+        let stuckCount = 0;
+
+        for (let i = 0; i < Math.min(40, Number(maxSteps) || 10); i++) {
+          if (this._autoScrollStop) break;
+          const beforeY = getTop();
+          if (scroller) scroller.scrollBy({ top: delta, behavior: 'smooth' });
+          else window.scrollBy({ top: delta, behavior: 'smooth' });
+
+          await new Promise(r => setTimeout(r, Math.max(120, Math.min(2000, Number(pauseMs) || 350))));
+          stepsTaken++;
+          harvest();
+
+          const afterY = getTop();
+          if (Math.abs(afterY - beforeY) < 4) {
+            stuckCount++;
+            if (stuckCount >= 2) break;
+          } else {
+            stuckCount = 0;
+          }
+          if (direction === 'down' && afterY >= getMax() - 4) break;
+          if (direction === 'up' && afterY <= 4) break;
+        }
+
+        return {
+          ok: true,
+          stoppedEarly: Boolean(this._autoScrollStop),
+          scroller: scroller ? this._cssPath(scroller) : 'window',
+          startY,
+          endY: Math.round(getTop()),
+          maxY: Math.round(getMax()),
+          stepsTaken,
+          collectedCount: collected.length,
+          collected
+        };
+      }
+
+  scroll({
+        maxTurns = 10,
+        maxProseChars = 900,
+        maxCodeBlocks = 6,
+        maxCodeChars = 160,
+        includeThought = false,
+        onlyRole = null
+      } = {}) {
+        const turnEls = [...document.querySelectorAll('ms-chat-turn, article[data-testid*="conversation-turn"]')];
+        const recent = turnEls.slice(-maxTurns).reverse();
+        const out = [];
+
+        for (let i = 0; i < recent.length; i++) {
+          const el = recent[i];
+          const isThoughtTurn = Boolean(el.querySelector('ms-thought-chunk, ms-agent-activity-steps') && !el.querySelector('ms-text-chunk p, ms-code-block'));
+          if (!includeThought && isThoughtTurn) continue;
+
+          let role = el.getAttribute('data-turn-role') ||
+            el.querySelector('[data-turn-role]')?.getAttribute('data-turn-role') ||
+            (el.classList.contains('user-turn') ? 'User' : (el.classList.contains('agent-turn') ? 'Model' : 'unknown'));
+          if (onlyRole && role.toLowerCase() !== String(onlyRole).toLowerCase()) continue;
+
+          // Dedupe code blocks: prefer ms-code-block, fall back to standalone <pre>
+          const msCodeBlocks = [...el.querySelectorAll('ms-code-block')];
+          const codeContainers = msCodeBlocks.length
+            ? msCodeBlocks
+            : [...el.querySelectorAll('pre')].filter(p => !p.closest('ms-code-block'));
+
+          const codeBlocks = codeContainers.slice(0, maxCodeBlocks).map(c => {
+            const hdr = c.querySelector('mat-expansion-panel-header');
+            const body = c.querySelector('pre, code') || c;
+            const txt = (body.textContent || '').trim();
+            const expanded = hdr ? hdr.getAttribute('aria-expanded') !== 'false' : true;
+            return {
+              css: this._cssPath(c),
+              expanded,
+              chars: txt.length,
+              hasLunoDataFile: /data-file\s*=\s*["']/.test(txt),
+              preview: txt.slice(0, maxCodeChars)
+            };
+          });
+
+          // Extract prose text excluding code blocks, action toolbars & thought traces
+          const clone = el.cloneNode(true);
+          clone.querySelectorAll('ms-code-block, pre, ms-thought-chunk, ms-agent-activity-steps, .turn-footer, button, mat-icon').forEach(n => n.remove());
+          const proseRaw = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+
+          out.push({
+            fromEndIndex: i,
+            id: el.id || null,
+            role,
+            proseChars: proseRaw.length,
+            prosePreview: proseRaw.slice(0, maxProseChars),
+            proseTruncated: proseRaw.length > maxProseChars,
+            codeBlockCount: codeContainers.length,
+            codeBlocks
+          });
+        }
+
+        return {
+          totalTurnsInDom: turnEls.length,
+          returned: out.length,
+          turnsReversed: out
+        };
+      }
+
+  async autoScroll({ selector = null, stepPx = 650, pauseMs = 350, maxSteps = 10, direction = 'down', collectSelector = null, maxCollect = 80 } = {}) {
+        this._autoScrollStop = false;
+        let scroller = selector ? document.querySelector(selector) : null;
+        if (!scroller) {
+          const candidates = [...document.querySelectorAll('ms-autoscroll-container, main, [role="main"]')];
+          scroller = candidates.find(el => el.scrollHeight > el.clientHeight + 20) || null;
+        }
+
+        const getTop = () => scroller ? scroller.scrollTop : window.scrollY;
+        const getMax = () => scroller ? Math.max(0, scroller.scrollHeight - scroller.clientHeight) : Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        const delta = (direction === 'up' ? -1 : 1) * Math.abs(Number(stepPx) || 650);
+
+        const seenKeys = new Set();
+        const collected = [];
+        const harvest = () => {
+          if (!collectSelector) return;
+          for (const el of document.querySelectorAll(collectSelector)) {
+            if (collected.length >= maxCollect) break;
+            const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            const key = (el.id || '') + '::' + txt.slice(0, 80);
+            if (!txt || seenKeys.has(key)) continue;
+            seenKeys.add(key);
+            collected.push(this._describeNode(el, { includeXpath: false, maxText: 140 }));
+          }
+        };
+
+        harvest();
+        const startY = Math.round(getTop());
+        let stepsTaken = 0;
+        let stuckCount = 0;
+
+        for (let i = 0; i < Math.min(40, Number(maxSteps) || 10); i++) {
+          if (this._autoScrollStop) break;
+          const beforeY = getTop();
+          if (scroller) scroller.scrollBy({ top: delta, behavior: 'smooth' });
+          else window.scrollBy({ top: delta, behavior: 'smooth' });
+
+          await new Promise(r => setTimeout(r, Math.max(120, Math.min(2000, Number(pauseMs) || 350))));
+          stepsTaken++;
+          harvest();
+
+          const afterY = getTop();
+          if (Math.abs(afterY - beforeY) < 4) {
+            stuckCount++;
+            if (stuckCount >= 2) break;
+          } else {
+            stuckCount = 0;
+          }
+          if (direction === 'down' && afterY >= getMax() - 4) break;
+          if (direction === 'up' && afterY <= 4) break;
+        }
+
+        return {
+          ok: true,
+          stoppedEarly: Boolean(this._autoScrollStop),
+          scroller: scroller ? this._cssPath(scroller) : 'window',
+          startY,
+          endY: Math.round(getTop()),
+          maxY: Math.round(getMax()),
+          stepsTaken,
+          collectedCount: collected.length,
+          collected
+        };
+      }
+
+  scroll({ selector = null, index = 0, top = null, byY = null, toTop = false, toBottom = false, block = 'center', behavior = 'smooth' } = {}) {
+        const isTargetingElement = Boolean(selector && top === null && byY === null && !toTop && !toBottom);
+        if (isTargetingElement) {
+          const matches = [...document.querySelectorAll(selector)];
+          const el = matches[Math.max(0, Math.min(matches.length - 1, Number(index) || 0))];
+          if (!el) return { ok: false, error: `Not found: ${selector}` };
+          el.scrollIntoView({ behavior, block });
+          return { ok: true, totalMatches: matches.length, index: Number(index) || 0, scrolledIntoView: this._cssPath(el) };
+        }
+
+        let scroller = selector ? document.querySelector(selector) : null;
+        if (!scroller) {
+          const candidates = [...document.querySelectorAll('ms-autoscroll-container, main, [role="main"]')];
+          scroller = candidates.find(el => el.scrollHeight > el.clientHeight + 20) || null;
+        }
+
+        if (scroller) {
+          if (toTop) scroller.scrollTo({ top: 0, behavior });
+          else if (toBottom) scroller.scrollTo({ top: scroller.scrollHeight, behavior });
+          else if (typeof byY === 'number') scroller.scrollBy({ top: byY, behavior });
+          else if (typeof top === 'number') scroller.scrollTo({ top, behavior });
+          return {
+            ok: true,
+            target: this._cssPath(scroller),
+            scrollTop: Math.round(scroller.scrollTop),
+            scrollHeight: scroller.scrollHeight,
+            clientHeight: scroller.clientHeight
+          };
+        }
+
+        if (toTop) window.scrollTo({ top: 0, behavior });
+        else if (toBottom) window.scrollTo({ top: document.documentElement.scrollHeight, behavior });
+        else if (typeof byY === 'number') window.scrollBy({ top: byY, behavior });
+        else if (typeof top === 'number') window.scrollTo({ top, behavior });
+        return { ok: true, target: 'window', scrollY: Math.round(window.scrollY), scrollHeight: document.documentElement.scrollHeight };
+      }
   highlight({ selector, index = null, color = '#00f2fe', label = '', ms = 3500, id = null, scrollIntoView = false } = {}) {
       if (!selector) return { ok: false, error: 'Missing selector' };
       let targets = [...document.querySelectorAll(selector)];

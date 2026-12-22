@@ -31,6 +31,18 @@ const LOOPER_STACK = [
   { global: 'VideoLooper', file: 'vendor/looper/VideoLooper.js' }
 ];
 
+const AARDVARK_STACK = [
+  { global: 'applyCss', file: 'features/aardvark/applyCss.js' },
+  { global: 'makeElement', file: 'features/aardvark/makeElement.js' },
+  { global: 'DialogBox', file: 'features/aardvark/DialogBox.js' },
+  { global: 'KeystrokeHandler', file: 'features/aardvark/KeystrokeHandler.js' },
+  { global: 'AardvarkOverlay', file: 'features/aardvark/AardvarkOverlay.js' },
+  { global: 'AardvarkActions', file: 'features/aardvark/AardvarkActions.js' },
+  { global: 'AardvarkStyleEditor', file: 'features/aardvark/AardvarkStyleEditor.js' },
+  { global: 'AardvarkRadialMenu', file: 'features/aardvark/AardvarkRadialMenu.js' },
+  { global: 'Aardvark', file: 'features/aardvark/Aardvark.js' }
+];
+
 const SITE_BRIDGE_VERSION = '2.2.0';
 
 function setupContextMenus() {
@@ -38,6 +50,11 @@ function setupContextMenus() {
   try {
     chrome.contextMenus.removeAll(() => {
       if (chrome.runtime.lastError) {}
+      chrome.contextMenus.create({
+        id: 'luno-aardvark-toggle',
+        title: '🔍 Aardvark DOM Inspector (Ctrl+Shift+A)',
+        contexts: ['page', 'selection', 'link', 'image', 'editable']
+      }, () => { if (chrome.runtime.lastError) {} });
       chrome.contextMenus.create({
         id: 'luno-dictate-field',
         title: '🎙️ Lattice Dictate in this field',
@@ -62,7 +79,9 @@ chrome.runtime.onStartup?.addListener(() => setupContextMenus());
 
 chrome.contextMenus?.onClicked?.addListener(async (info, tab) => {
   if (!tab?.id) return;
-  if (info.menuItemId === 'luno-dictate-field') {
+  if (info.menuItemId === 'luno-aardvark-toggle') {
+    await injectAardvark(tab.id, 'toggle');
+  } else if (info.menuItemId === 'luno-dictate-field') {
     await injectDictation(tab.id, 'toggle');
   } else if (info.menuItemId === 'luno-pin-target') {
     await injectDictation(tab.id, 'pin');
@@ -70,6 +89,102 @@ chrome.contextMenus?.onClicked?.addListener(async (info, tab) => {
     await injectLooper(tab.id);
   }
 });
+
+async function injectAardvark(tabId, mode = 'toggle', coords = null) {
+  if (!tabId) return { ok: false, error: 'No active tab' };
+
+  const [loadedCheck] = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: () => [
+      typeof applyCss !== 'undefined',
+      typeof makeElement !== 'undefined',
+      typeof DialogBox !== 'undefined',
+      typeof KeystrokeHandler !== 'undefined',
+      typeof AardvarkOverlay !== 'undefined',
+      typeof AardvarkActions !== 'undefined',
+      typeof AardvarkStyleEditor !== 'undefined',
+      typeof AardvarkRadialMenu !== 'undefined',
+      typeof Aardvark !== 'undefined'
+    ]
+  });
+  const loaded = Array.isArray(loadedCheck?.result) ? loadedCheck.result : [];
+  const missingFiles = AARDVARK_STACK.filter((_, i) => !loaded[i]).map(item => item.file);
+  if (missingFiles.length > 0) {
+    await chrome.scripting.executeScript({ target: { tabId }, files: missingFiles });
+  }
+
+  const [runRes] = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: (m, explicitCoords) => {
+      try {
+        if (typeof Aardvark === 'undefined') {
+          return { ok: false, error: 'Aardvark not defined after injection' };
+        }
+        const now = Date.now();
+        if (m === 'toggle' && now - (window.__aardvarkLastToggleAt || 0) < 350) {
+          return { ok: true, active: Boolean(window.__aardvarkInstance?.isActive), debounced: true };
+        }
+        window.__aardvarkLastToggleAt = now;
+
+        let inst = window.__aardvarkInstance || null;
+        let isNew = false;
+        if (!inst) {
+          inst = new Aardvark();
+          window.__aardvarkInstance = inst;
+          window.aardvark = inst;
+          isNew = true;
+        }
+
+        const wasActive = Boolean(inst.isActive);
+        if (m === 'activate') {
+          if (isNew) {
+            inst.init();
+            if (typeof KeystrokeHandler !== 'undefined' && typeof KeystrokeHandler.activate === 'function') {
+              KeystrokeHandler.activate();
+            }
+          } else if (!wasActive) {
+            inst.wakeUp();
+          }
+        } else if (m === 'quit') {
+          if (wasActive) inst.quit();
+        } else {
+          if (isNew) {
+            inst.init();
+            if (typeof KeystrokeHandler !== 'undefined' && typeof KeystrokeHandler.activate === 'function') {
+              KeystrokeHandler.activate();
+            }
+          } else {
+            inst.toggle();
+          }
+        }
+
+        const pt = (explicitCoords && Number.isFinite(explicitCoords.x) && Number.isFinite(explicitCoords.y))
+          ? explicitCoords
+          : (window.__aardvarkLastPointer || inst._lastMousePos || null);
+
+        let highlightedTag = null;
+        if (inst.isActive && pt && typeof inst.highlightAtPoint === 'function') {
+          const hitEl = inst.highlightAtPoint(pt.x, pt.y);
+          highlightedTag = hitEl ? hitEl.tagName : null;
+        }
+
+        return {
+          ok: true,
+          active: Boolean(inst.isActive),
+          isNew,
+          highlightedTag,
+          hasCoords: Boolean(pt)
+        };
+      } catch (err) {
+        return { ok: false, error: err?.message || String(err), stack: String(err?.stack || '').slice(0, 400) };
+      }
+    },
+    args: [mode, coords]
+  });
+
+  const detail = runRes?.result || { ok: false, error: 'Empty aardvark executeScript result' };
+  return { ...detail, missingFilesCount: missingFiles.length };
+}
 
 async function injectLooper(tabId) {
   if (!tabId) return { ok: false, error: 'No active tab' };
@@ -155,6 +270,295 @@ async function injectDictation(tabId, mode = 'toggle') {
   });
   const detail = runRes?.result || { ok: false, error: 'Empty executeScript result' };
   return { ...detail, missingFilesCount: missingFiles.length };
+}
+
+async function replaceAmoReviewsInTab(tabId, data) {
+  if (!tabId) return { ok: false, error: 'No target tab' };
+  const [runRes] = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: (DATA) => {
+      try {
+        const listEl =
+          document.querySelector('div.AddonReviewList-reviews > section.Card.CardList > div.Card-contents > ul') ||
+          document.querySelector('.AddonReviewList-reviews ul') ||
+          [...document.querySelectorAll('ul')].find((u) => u.querySelector('.AddonReviewCard, .UserReview'));
+
+        if (!listEl) {
+          return { ok: false, error: 'Could not find AMO review list <ul>' };
+        }
+
+        // Preserve originals once so user can restore page 456 anytime
+        if (!window.__lunoAmoOrigItems) {
+          window.__lunoAmoOrigItems = [...listEl.children].map((el) => el.cloneNode(true));
+          window.__lunoAmoTemplateLi = window.__lunoAmoOrigItems[0] ? window.__lunoAmoOrigItems[0].cloneNode(true) : null;
+          window.__lunoAmoOrigPaginate = [...document.querySelectorAll('.Paginate, .AddonReviewList-paginate, [class*="Paginate"]')].map((el) => ({
+            el,
+            display: el.style.display
+          }));
+
+          // Harvest one real filled star & one real empty star from the live page template
+          const tplRating = window.__lunoAmoTemplateLi?.querySelector('.Rating');
+          const tplStars = tplRating ? [...tplRating.querySelectorAll('.Rating-star, [class*="Rating-star"]')] : [];
+          const filledSample = tplStars.find((s) => /selected/i.test(String(s.className || '')));
+          const emptySample = tplStars.find((s) => !/selected/i.test(String(s.className || '')));
+          window.__lunoAmoStarFilled = filledSample ? filledSample.cloneNode(true) : null;
+          window.__lunoAmoStarEmpty = emptySample ? emptySample.cloneNode(true) : null;
+        }
+
+        const templateLi = window.__lunoAmoTemplateLi;
+        if (!templateLi) return { ok: false, error: 'No native review card template available' };
+
+        let styleEl = document.getElementById('luno-ehh-live-style');
+        if (!styleEl) {
+          styleEl = document.createElement('style');
+          styleEl.id = 'luno-ehh-live-style';
+          styleEl.textContent = [
+            '.luno-ehh-bar { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:8px 12px; margin:0 0 12px 0; background:#f9f9fb; border:1px solid #d7d7db; border-radius:6px; font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; font-size:12px; color:#20123a; }',
+            '.luno-ehh-bar strong { margin-right:2px; font-weight:600; color:#0c0c0d; }',
+            '.luno-ehh-pill { background:#fff; border:1px solid #cfcfd8; border-radius:999px; padding:2px 9px; font-size:11.5px; color:#363959; cursor:pointer; }',
+            '.luno-ehh-pill:hover { border-color:#0060df; color:#0060df; }',
+            '.luno-ehh-pill.active { background:#0060df; border-color:#0060df; color:#fff; font-weight:600; }',
+            '.luno-ehh-meta { font-size:11.5px; color:#5b5b66; margin-left:2px; }',
+            '.luno-ehh-spacer { margin-left:auto; display:inline-flex; gap:10px; align-items:center; }',
+            '.luno-ehh-linkbtn { background:none; border:none; padding:2px 4px; font-size:11.5px; color:#5b5b66; cursor:pointer; text-decoration:underline; }',
+            '.luno-ehh-linkbtn:hover { color:#0060df; }',
+            '.luno-ehh-li { position:relative; }',
+            '.luno-ehh-li.is-pinned { box-shadow: inset 3px 0 0 #0060df; background: rgba(0,96,223,0.028); }',
+            '.luno-ehh-push-top { position:absolute; top:6px; right:6px; z-index:8; width:22px; height:22px; padding:0; border-radius:4px; border:1px solid transparent; background:transparent; color:#8c8c9a; font-size:13px; line-height:1; cursor:pointer; opacity:0.35; transition:opacity 120ms ease,color 120ms ease,background 120ms ease,border-color 120ms ease; display:inline-flex; align-items:center; justify-content:center; }',
+            '.luno-ehh-li:hover .luno-ehh-push-top { opacity:0.85; }',
+            '.luno-ehh-push-top:hover { opacity:1 !important; color:#0060df; background:rgba(0,96,223,0.09); border-color:rgba(0,96,223,0.3); }',
+            '.luno-ehh-li.is-pinned .luno-ehh-push-top { color:#0060df; opacity:0.85; }',
+            '.luno-ehh-mark { background:#fff2a8; color:#111; padding:0 2px; border-radius:2px; }',
+            '.luno-ehh-badge { display:inline-block; margin-left:6px; padding:0 6px; border-radius:999px; font-size:10.5px; font-weight:600; background:#fff0c2; color:#7a4b00; border:1px solid #f0c05a; }'
+          ].join('\n');
+          document.head.appendChild(styleEl);
+        }
+
+        for (const p of window.__lunoAmoOrigPaginate) {
+          p.el.style.display = 'none';
+        }
+        document.getElementById('luno-ehh-live-bar')?.remove();
+
+        const HIGHLIGHT_RE = /(element\s*[- ]?\s*(?:hiding|hide|hider)(?:\s*helper)?|hiding\s*helper|hide\s*helper|elemhidehelper|elem\s*hide|\behh\b|\baardvark\b)/gi;
+        const appendHighlighted = (parent, text) => {
+          let last = 0;
+          HIGHLIGHT_RE.lastIndex = 0;
+          let m;
+          while ((m = HIGHLIGHT_RE.exec(text)) !== null) {
+            if (m.index > last) parent.append(document.createTextNode(text.slice(last, m.index)));
+            const mk = document.createElement('mark');
+            mk.className = 'luno-ehh-mark';
+            mk.textContent = m[0];
+            parent.append(mk);
+            last = m.index + m[0].length;
+          }
+          if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+        };
+
+        let filterMode = 'primary';
+        let pinnedIds = [];
+
+        const bar = document.createElement('div');
+        bar.id = 'luno-ehh-live-bar';
+        bar.className = 'luno-ehh-bar';
+
+        const labelEl = document.createElement('strong');
+        labelEl.textContent = 'EHH / Aardvark:';
+        bar.append(labelEl);
+
+        const pillDefs = [
+          ['primary', `Primary (${DATA.counts.primary})`],
+          ['exact', `Exact Helper (${DATA.counts.exactHelper})`],
+          ['aardvark', `Aardvark (${DATA.counts.mentionsAardvark})`],
+          ['all', `All Incl. Related (${DATA.counts.allMatched})`]
+        ];
+        const pillBtns = new Map();
+        for (const [k, text] of pillDefs) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'luno-ehh-pill' + (k === filterMode ? ' active' : '');
+          b.textContent = text;
+          b.onclick = () => {
+            filterMode = k;
+            pillBtns.forEach((el, key) => el.classList.toggle('active', key === k));
+            render();
+          };
+          pillBtns.set(k, b);
+          bar.append(b);
+        }
+
+        const metaSpan = document.createElement('span');
+        metaSpan.className = 'luno-ehh-meta';
+
+        const spacer = document.createElement('span');
+        spacer.className = 'luno-ehh-spacer';
+
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'luno-ehh-linkbtn';
+        resetBtn.textContent = 'Reset order';
+        resetBtn.style.display = 'none';
+        resetBtn.onclick = () => {
+          pinnedIds = [];
+          render();
+        };
+
+        const restoreBtn = document.createElement('button');
+        restoreBtn.type = 'button';
+        restoreBtn.className = 'luno-ehh-linkbtn';
+        restoreBtn.textContent = 'Restore page 456';
+        restoreBtn.onclick = () => {
+          listEl.textContent = '';
+          for (const orig of window.__lunoAmoOrigItems) {
+            listEl.appendChild(orig.cloneNode(true));
+          }
+          for (const p of window.__lunoAmoOrigPaginate) {
+            p.el.style.display = p.display || '';
+          }
+          bar.remove();
+        };
+
+        spacer.append(resetBtn, restoreBtn);
+        bar.append(metaSpan, spacer);
+        listEl.parentElement.insertBefore(bar, listEl);
+
+        const getRows = () => {
+          let rows = (DATA.matches || []).slice();
+          if (filterMode === 'primary') rows = rows.filter((r) => r.tier === 'primary');
+          else if (filterMode === 'exact') rows = rows.filter((r) => r.tags.includes('element-hiding-helper') || r.tags.includes('element-hide-helper'));
+          else if (filterMode === 'aardvark') rows = rows.filter((r) => r.tags.includes('aardvark'));
+
+          rows.sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')));
+          if (pinnedIds.length > 0) {
+            const rank = new Map(pinnedIds.map((id, i) => [id, i]));
+            const pinned = [];
+            const rest = [];
+            for (const r of rows) {
+              if (rank.has(r.id)) pinned.push(r);
+              else rest.push(r);
+            }
+            pinned.sort((a, b) => rank.get(a.id) - rank.get(b.id));
+            rows = pinned.concat(rest);
+          }
+          return rows;
+        };
+
+        const render = (scrollUp = false) => {
+          const rows = getRows();
+          const pinnedSet = new Set(pinnedIds);
+          metaSpan.textContent = `Showing ${rows.length} of ${DATA.nonEmptyScanned} written reviews`;
+          resetBtn.style.display = pinnedIds.length > 0 ? 'inline-block' : 'none';
+
+          listEl.textContent = '';
+          for (const r of rows) {
+            const li = templateLi.cloneNode(true);
+            li.classList.add('luno-ehh-li');
+            if (pinnedSet.has(r.id)) li.classList.add('is-pinned');
+            li.dataset.lunoReviewId = String(r.id);
+
+            // Remove old replies/controls from cloned template
+            li.querySelectorAll('.UserReview-reply, .UserReview-controls, .ShowMoreCard-expand-link, .luno-ehh-push-top').forEach((n) => n.remove());
+
+            // Update native Rating stars cleanly
+            const ratingEl = li.querySelector('.Rating');
+            if (ratingEl) {
+              ratingEl.setAttribute('title', `Rated ${r.score} out of 5`);
+              ratingEl.setAttribute('aria-label', `Rated ${r.score} out of 5`);
+              const filledTpl = window.__lunoAmoStarFilled;
+              const emptyTpl = window.__lunoAmoStarEmpty;
+              const starGroup = ratingEl.querySelector('.Rating-star-group') || ratingEl;
+              if (filledTpl && emptyTpl) {
+                // Keep any visually-hidden screen-reader text if present, replace stars cleanly
+                const hiddenLabel = ratingEl.querySelector('.visually-hidden');
+                if (hiddenLabel) hiddenLabel.textContent = `Rated ${r.score} out of 5`;
+                const existingStars = [...starGroup.querySelectorAll('.Rating-star, [class*="Rating-star"]')];
+                if (existingStars.length >= 5) {
+                  for (let i = 0; i < 5; i++) {
+                    existingStars[i].replaceWith((i < r.score ? filledTpl : emptyTpl).cloneNode(true));
+                  }
+                }
+              }
+            }
+
+            // Update native byline (exact capital 'L' in UserReview-byLine!)
+            const bylineEl = li.querySelector('.UserReview-byLine');
+            if (bylineEl) {
+              const ratingKeep = bylineEl.querySelector('.Rating');
+              bylineEl.textContent = '';
+              if (ratingKeep) bylineEl.append(ratingKeep);
+
+              const textWrap = document.createElement('span');
+              textWrap.className = 'UserReview-byLine-text';
+              textWrap.style.cssText = 'margin-left:6px;font-size:12px;color:#5b5b66;';
+              const byTxt = document.createElement('span');
+              byTxt.textContent = `by ${r.user}, `;
+              const dateLink = document.createElement('a');
+              dateLink.href = r.reviewUrl;
+              dateLink.target = '_blank';
+              dateLink.rel = 'noopener noreferrer';
+              dateLink.textContent = String(r.created || '').slice(0, 10);
+              const metaTail = document.createElement('span');
+              metaTail.textContent = `${r.version ? ' · ABP v' + r.version : ''} · p.${r.amoPage25}`;
+              textWrap.append(byTxt, dateLink, metaTail);
+              if (r.tags.includes('aardvark')) {
+                const badge = document.createElement('span');
+                badge.className = 'luno-ehh-badge';
+                badge.textContent = 'Aardvark';
+                textWrap.append(badge);
+              }
+              bylineEl.append(textWrap);
+            }
+
+            // Update native body cleanly without truncation
+            const bodyEl = li.querySelector('.ShowMoreCard-contents, .UserReview-body');
+            if (bodyEl) {
+              bodyEl.textContent = '';
+              bodyEl.style.maxHeight = 'none';
+              const txtWrap = document.createElement('div');
+              txtWrap.style.whiteSpace = 'pre-wrap';
+              appendHighlighted(txtWrap, r.body);
+              bodyEl.append(txtWrap);
+            }
+
+            // Subtle ↑ push-to-top button tucked quietly into top-right of each comment card
+            const pushBtn = document.createElement('button');
+            pushBtn.type = 'button';
+            pushBtn.className = 'luno-ehh-push-top';
+            pushBtn.textContent = '↑';
+            pushBtn.title = pinnedSet.has(r.id) ? 'Pinned at top' : 'Push this comment to the top';
+            pushBtn.setAttribute('aria-label', 'Push this comment to the top');
+            pushBtn.onclick = (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              pinnedIds = [r.id].concat(pinnedIds.filter((id) => id !== r.id));
+              render(true);
+            };
+            li.append(pushBtn);
+
+            listEl.append(li);
+          }
+
+          if (scrollUp) bar.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        };
+
+        render(false);
+        bar.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+        return {
+          ok: true,
+          replacedCount: getRows().length,
+          originalCount: window.__lunoAmoOrigItems.length,
+          hasStarTemplates: Boolean(window.__lunoAmoStarFilled && window.__lunoAmoStarEmpty),
+          url: location.href
+        };
+      } catch (err) {
+        return { ok: false, error: err?.message || String(err), stack: String(err?.stack || '').slice(0, 400) };
+      }
+    },
+    args: [data]
+  });
+
+  return runRes?.result || { ok: false, error: 'Empty replaceAmoReviews result' };
 }
 
 async function findLunoAppTabs(tabs, projectName = '') {
@@ -356,6 +760,16 @@ async function runTabBridgeRpc(req) {
   }
   if (!target?.id) return { ok: false, error: `No open tab matched "${req.urlMatch || req.tabId}"` };
 
+  if (req.op === 'replaceAmoReviews') {
+    const res = await replaceAmoReviewsInTab(target.id, req.args?.data || null);
+    return { ok: Boolean(res?.ok), error: res?.error || null, result: { ...res, tabId: target.id, title: target.title } };
+  }
+
+  if (req.op === 'launchAardvark') {
+    const res = await injectAardvark(target.id, req.args?.mode || 'toggle', req.args?.coords || null);
+    return { ok: Boolean(res?.ok), error: res?.error || null, result: { ...res, tabId: target.id, title: target.title } };
+  }
+
   if (req.op === 'launchDictation') {
     const res = await injectDictation(target.id, req.args?.mode || 'toggle');
     return { ok: Boolean(res?.ok), error: res?.error || null, result: { ...res, launched: Boolean(res?.ok), tabId: target.id, title: target.title } };
@@ -401,9 +815,13 @@ async function runTabBridgeRpc(req) {
 }
 
 chrome.commands?.onCommand?.addListener(async (command) => {
-  if (command !== 'toggle-dictation') return;
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab?.id) await injectDictation(tab.id, 'toggle');
+  if (!tab?.id) return;
+  if (command === 'toggle-dictation') {
+    await injectDictation(tab.id, 'toggle');
+  } else if (command === 'toggle-aardvark') {
+    await injectAardvark(tab.id, 'toggle');
+  }
 });
 
 chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
@@ -413,6 +831,14 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     return tab?.id || null;
   };
+
+  if (req.action === 'toggleAardvarkHere') {
+    resolveTabId()
+      .then(id => injectAardvark(id, req.mode || 'toggle', req.coords || null))
+      .then(res => sendResponse(res))
+      .catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
 
   if (req.action === 'injectDictationHere' || req.action === 'startTargetPin') {
     resolveTabId()

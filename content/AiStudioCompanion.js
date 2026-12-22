@@ -1,12 +1,16 @@
 /**
  * AiStudioCompanion: Trusted-Types-safe Shadow DOM navigator & code-block assistant
  * for Google AI Studio (aistudio.google.com).
- * - Zero-open code inspection (reads collapsed #cdk-accordion-child-N pre>code directly).
- * - Counts exact LOC, extracts Luno container targets, detects & reconstructs broken fences.
- * - Anti-lag turn collapser using CSS content-visibility without mutating Angular DOM.
+ * - Rests as a centered circular moon button pinned to the nearest screen edge.
+ * - Hover expands smoothly away from that edge to show reply/block counts.
+ * - Drag keeps the full capsule open under your cursor and smoothly FLIP-glides the
+ *   moon to whichever side is closest to the browser edge; shrinks back toward that edge on leave.
+ * - Click opens an edge-aware drawer listing replies with code detection, LOC/size hints,
+ *   Luno container chips, broken-fence stitching, and conditional scrollbar.
  */
 class AiStudioCompanion {
-  static VERSION = '1.0.0';
+  static VERSION = '1.2.0';
+  static POS_KEY = 'luno_ais_companion_pos_v1';
   static _instance = null;
 
   static getInstance() {
@@ -14,39 +18,46 @@ class AiStudioCompanion {
     return this._instance;
   }
 
+  static formatSize(chars) {
+    const n = Number(chars) || 0;
+    if (n < 1024) return `${n} B`;
+    return `${(n / 1024).toFixed(1)} KB`;
+  }
+
   static parseContainers(codeText) {
-      const src = String(codeText || '');
-      const out = [];
-      const tagRe = /<(script|template|style|svg)\b([^>]*)>/gi;
-      let m;
-      while ((m = tagRe.exec(src)) !== null) {
-        const tag = m[1].toLowerCase();
-        const attrStr = m[2] || '';
-        const getAttr = (name) => {
-          const am = attrStr.match(new RegExp(`\\b${name}\\s*=\\s*["']([^"']+)["']`, 'i'));
-          return am ? am[1] : null;
-        };
-        const file = getAttr('data-file');
-        const type = getAttr('type');
-        const action = getAttr('data-action');
-        const method = getAttr('data-method');
-        const kind = getAttr('data-kind');
-        if (!file && type !== 'application/luno-request') continue;
+    const src = String(codeText || '');
+    const out = [];
+    const tagRe = /<(script|template|style|svg)\b([^>]*)>/gi;
+    let m;
+    while ((m = tagRe.exec(src)) !== null) {
+      const tag = m[1].toLowerCase();
+      const attrStr = m[2] || '';
+      const getAttr = (name) => {
+        const am = attrStr.match(new RegExp(`\\b${name}\\s*=\\s*["']([^"']+)["']`, 'i'));
+        return am ? am[1] : null;
+      };
+      const file = getAttr('data-file');
+      const type = getAttr('type');
+      const action = getAttr('data-action');
+      const method = getAttr('data-method');
+      const kind = getAttr('data-kind');
+      if (!file && type !== 'application/luno-request') continue;
 
-        const shortName = file ? (file.includes('/') ? file.split('/').pop() : file) : 'request';
-        let badge = '📄';
-        if (type === 'application/luno-request') badge = '🤖';
-        else if (action === 'run-server' || file === 'RUN: SERVER') badge = '⚡';
-        else if (action === 'run-luno' || file === 'RUN: LUNO') badge = '🌙';
-        else if (action === 'run-app' || /^RUN:\s*APP/i.test(file || '')) badge = '📱';
-        else if (action === 'patch') badge = '🔧';
-        else if (tag === 'template') badge = '🧩';
-        else if (tag === 'style') badge = '🎨';
+      const shortName = file ? (file.includes('/') ? file.split('/').pop() : file) : 'request';
+      let badge = '📄';
+      if (type === 'application/luno-request') badge = '🤖';
+      else if (action === 'run-server' || file === 'RUN: SERVER') badge = '⚡';
+      else if (action === 'run-luno' || file === 'RUN: LUNO') badge = '🌙';
+      else if (action === 'run-app' || /^RUN:\s*APP/i.test(file || '')) badge = '📱';
+      else if (action === 'patch') badge = '🔧';
+      else if (tag === 'template') badge = '🧩';
+      else if (tag === 'style') badge = '🎨';
 
-        out.push({ tag, file, shortName, action, method, kind, type, badge });
-      }
-      return out;
+      out.push({ tag, file, shortName, action, method, kind, type, badge });
     }
+    return out;
+  }
+
   static analyzeCodeBlock(codeText, meta = {}) {
     const raw = String(codeText || '').trim();
     const lines = raw ? raw.split(/\r?\n/).length : 0;
@@ -143,6 +154,11 @@ class AiStudioCompanion {
     this.hostEl = null;
     this.shadow = null;
     this.pillEl = null;
+    this.moonEl = null;
+    this.pillLabelEl = null;
+    this.pillTextEl = null;
+    this.pillBrokenEl = null;
+    this.brokenDotEl = null;
     this.drawerEl = null;
     this.listEl = null;
     this.tokenEl = null;
@@ -154,6 +170,140 @@ class AiStudioCompanion {
     this._observer = null;
     this._refreshTimer = 0;
     this._started = false;
+    this._pos = this._loadPos();
+    this._visualEdge = this._pos.hEdge;
+    this._dragging = false;
+    this._suppressClick = false;
+    this._flipTimer = 0;
+    this._onResize = null;
+  }
+
+  _defaultPos() {
+    return { hEdge: 'right', hOffset: 18, vEdge: 'top', vOffset: 120 };
+  }
+
+  _loadPos() {
+    const def = this._defaultPos();
+    try {
+      if (typeof localStorage === 'undefined') return def;
+      const raw = localStorage.getItem(AiStudioCompanion.POS_KEY);
+      if (!raw) return def;
+      const p = JSON.parse(raw);
+      const hEdge = p.hEdge === 'left' ? 'left' : 'right';
+      const vEdge = p.vEdge === 'bottom' ? 'bottom' : 'top';
+      const hOffset = Number.isFinite(Number(p.hOffset)) ? Math.max(6, Math.round(Number(p.hOffset))) : def.hOffset;
+      const vOffset = Number.isFinite(Number(p.vOffset)) ? Math.max(6, Math.round(Number(p.vOffset))) : def.vOffset;
+      return { hEdge, hOffset, vEdge, vOffset };
+    } catch (_) {
+      return def;
+    }
+  }
+
+  _savePos() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(AiStudioCompanion.POS_KEY, JSON.stringify(this._pos));
+      }
+    } catch (_) {}
+  }
+
+  _setEdgeClass(edge) {
+    if (!this.pillEl) return;
+    this.pillEl.classList.toggle('edge-left', edge === 'left');
+    this.pillEl.classList.toggle('edge-right', edge !== 'left');
+  }
+
+  _flipMoonSide(nextEdge, animate = true) {
+    if (!this.pillEl) return;
+    if (this._visualEdge === nextEdge) {
+      this._setEdgeClass(nextEdge);
+      return;
+    }
+
+    const moonEl = this.moonEl;
+    const lblEl = this.pillLabelEl;
+    const canFlip = animate && moonEl && lblEl && this.pillEl.isConnected;
+    const mOld = canFlip ? moonEl.getBoundingClientRect() : null;
+    const lOld = canFlip ? lblEl.getBoundingClientRect() : null;
+
+    this._visualEdge = nextEdge;
+    this._setEdgeClass(nextEdge);
+
+    if (!canFlip || !mOld || mOld.width === 0) return;
+
+    const mNew = moonEl.getBoundingClientRect();
+    const lNew = lblEl.getBoundingClientRect();
+    const mdx = mOld.left - mNew.left;
+    const ldx = lOld.left - lNew.left;
+
+    if (Math.abs(mdx) < 1 && Math.abs(ldx) < 1) return;
+
+    if (this._flipTimer) {
+      clearTimeout(this._flipTimer);
+      this._flipTimer = 0;
+    }
+
+    moonEl.style.transition = 'none';
+    moonEl.style.transform = `translateX(${mdx.toFixed(1)}px)`;
+    lblEl.style.transition = 'none';
+    lblEl.style.transform = `translateX(${ldx.toFixed(1)}px)`;
+    void this.pillEl.offsetWidth;
+
+    requestAnimationFrame(() => {
+      moonEl.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+      moonEl.style.transform = 'translateX(0)';
+      lblEl.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+      lblEl.style.transform = 'translateX(0)';
+      this._flipTimer = setTimeout(() => {
+        this._flipTimer = 0;
+        moonEl.style.transition = '';
+        moonEl.style.transform = '';
+        lblEl.style.transition = '';
+        lblEl.style.transform = '';
+      }, 240);
+    });
+  }
+
+  _applyPos(animateFlip = false) {
+    if (!this.hostEl || typeof window === 'undefined') return;
+    const pad = 8;
+    const pillSz = 36;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    const p = this._pos || this._defaultPos();
+
+    const maxH = Math.max(pad, vw - pillSz - pad);
+    const maxV = Math.max(pad, vh - pillSz - pad);
+    const hOff = Math.max(pad, Math.min(maxH, p.hOffset));
+    const vOff = Math.max(pad, Math.min(maxV, p.vOffset));
+
+    if (p.hEdge === 'left') {
+      this.hostEl.style.left = `${hOff}px`;
+      this.hostEl.style.right = 'auto';
+      this.hostEl.style.alignItems = 'flex-start';
+    } else {
+      this.hostEl.style.right = `${hOff}px`;
+      this.hostEl.style.left = 'auto';
+      this.hostEl.style.alignItems = 'flex-end';
+    }
+
+    if (p.vEdge === 'bottom') {
+      this.hostEl.style.bottom = `${vOff}px`;
+      this.hostEl.style.top = 'auto';
+      this.hostEl.style.flexDirection = 'column-reverse';
+    } else {
+      this.hostEl.style.top = `${vOff}px`;
+      this.hostEl.style.bottom = 'auto';
+      this.hostEl.style.flexDirection = 'column';
+    }
+
+    this._flipMoonSide(p.hEdge, animateFlip);
+
+    if (this.drawerEl) {
+      const availH = Math.max(180, vh - vOff - pillSz - 24);
+      this.drawerEl.style.maxHeight = `${Math.min(Math.round(vh * 0.72), availH)}px`;
+      this.drawerEl.style.maxWidth = `${Math.max(260, vw - 20)}px`;
+    }
   }
 
   start() {
@@ -161,8 +311,13 @@ class AiStudioCompanion {
     this._started = true;
     this._injectPageStyles();
     this._buildUi();
+    this._applyPos(false);
     this.refresh();
     this._installObserver();
+    if (typeof window !== 'undefined') {
+      this._onResize = () => this._applyPos(false);
+      window.addEventListener('resize', this._onResize, { passive: true });
+    }
   }
 
   _injectPageStyles() {
@@ -208,7 +363,7 @@ class AiStudioCompanion {
     this.hostEl.id = 'luno-ais-companion-host';
     this.hostEl.setAttribute('data-style-exclude', 'true');
     this.hostEl.setAttribute('data-aardvark-ignore', 'true');
-    this.hostEl.style.cssText = 'position:fixed;top:78px;right:18px;z-index:2147483635;display:flex;flex-direction:column;align-items:flex-end;gap:8px;pointer-events:none;';
+    this.hostEl.style.cssText = 'position:fixed;z-index:2147483635;display:flex;flex-direction:column;align-items:flex-end;gap:8px;pointer-events:none;';
 
     this.shadow = this.hostEl.attachShadow({ mode: 'open' });
 
@@ -218,22 +373,107 @@ class AiStudioCompanion {
       * { box-sizing: border-box; }
       .pill {
         pointer-events: auto;
-        display: inline-flex; align-items: center; gap: 7px;
-        padding: 6px 11px; border-radius: 999px;
-        background: rgba(9, 13, 24, 0.92);
-        border: 1.4px solid rgba(56, 189, 248, 0.62);
-        color: #e2e8f0; font-size: 11.5px; font-weight: 700;
-        cursor: pointer; user-select: none;
+        position: relative;
+        height: 36px;
+        min-width: 36px;
+        padding: 0;
+        border-radius: 999px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(9, 13, 24, 0.90);
+        border: 1.5px solid rgba(56, 189, 248, 0.62);
+        color: #e2e8f0;
+        font: inherit;
+        font-size: 11.5px;
+        font-weight: 700;
+        cursor: grab;
+        user-select: none;
+        touch-action: none;
         box-shadow: 0 8px 24px rgba(0,0,0,0.55), 0 0 16px rgba(56,189,248,0.18);
         backdrop-filter: blur(12px);
-        transition: border-color 140ms ease, transform 140ms ease;
+        transition: border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
       }
-      .pill:hover { border-color: #00f2fe; transform: translateY(-1px); }
-      .pill-broken { background: rgba(245,158,11,0.22); border: 1px solid #f59e0b; color: #fde68a; border-radius: 999px; padding: 1px 6px; font-size: 10px; }
+      .pill.edge-left { flex-direction: row; }
+      .pill.edge-right { flex-direction: row-reverse; }
+      .pill:hover, .pill.dragging, .pill.open {
+        border-color: #00f2fe;
+        background: rgba(11, 18, 34, 0.96);
+        box-shadow: 0 10px 28px rgba(0,0,0,0.68), 0 0 20px rgba(0,242,254,0.28);
+      }
+      .pill.dragging { cursor: grabbing; }
+      .moon {
+        width: 34px;
+        height: 34px;
+        flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 16px;
+        line-height: 1;
+        text-align: center;
+        pointer-events: none;
+      }
+      .pill-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        max-width: 0;
+        opacity: 0;
+        padding: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        pointer-events: none;
+        transition: max-width 210ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease, padding 190ms ease;
+      }
+      .pill:hover .pill-label,
+      .pill.dragging .pill-label,
+      .pill.open .pill-label {
+        max-width: 240px;
+        opacity: 1;
+      }
+      .pill.edge-left:hover .pill-label,
+      .pill.edge-left.dragging .pill-label,
+      .pill.edge-left.open .pill-label {
+        padding: 0 11px 0 2px;
+      }
+      .pill.edge-right:hover .pill-label,
+      .pill.edge-right.dragging .pill-label,
+      .pill.edge-right.open .pill-label {
+        padding: 0 2px 0 11px;
+      }
+      .pill-broken {
+        background: rgba(245,158,11,0.22);
+        border: 1px solid #f59e0b;
+        color: #fde68a;
+        border-radius: 999px;
+        padding: 1px 6px;
+        font-size: 10px;
+      }
+      .broken-dot {
+        position: absolute;
+        top: 1px;
+        right: 1px;
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: #f59e0b;
+        border: 1.5px solid #090d18;
+        box-shadow: 0 0 8px rgba(245,158,11,0.85);
+        display: none;
+        pointer-events: none;
+      }
+      .pill:hover .broken-dot,
+      .pill.dragging .broken-dot,
+      .pill.open .broken-dot {
+        display: none !important;
+      }
       .drawer {
         pointer-events: auto;
-        width: 356px; max-height: 76vh;
-        display: none; flex-direction: column;
+        width: 368px;
+        max-height: 70vh;
+        display: none;
+        flex-direction: column;
         background: rgba(9, 13, 24, 0.96);
         border: 1.5px solid rgba(56, 189, 248, 0.65);
         border-radius: 12px;
@@ -270,21 +510,56 @@ class AiStudioCompanion {
       .btn.ok { background: rgba(16,185,129,0.24); border-color: rgba(52,211,153,0.75); color: #6ee7b7; }
       .btn.active { background: rgba(56,189,248,0.28); border-color: #00f2fe; color: #fff; }
       .list {
-        flex: 1; overflow-y: auto; padding: 8px 10px;
-        display: flex; flex-direction: column; gap: 7px;
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 8px 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        scrollbar-width: thin;
+        scrollbar-color: rgba(56,189,248,0.38) transparent;
       }
+      .list::-webkit-scrollbar { width: 6px; }
+      .list::-webkit-scrollbar-track { background: transparent; }
+      .list::-webkit-scrollbar-thumb { background: rgba(56,189,248,0.35); border-radius: 999px; }
+      .list::-webkit-scrollbar-thumb:hover { background: rgba(0,242,254,0.65); }
       .card {
         background: rgba(17, 24, 39, 0.88);
         border: 1px solid rgba(255,255,255,0.09);
         border-radius: 9px; padding: 8px 9px;
         display: flex; flex-direction: column; gap: 6px;
+        transition: border-color 140ms ease, background 140ms ease;
       }
-      .card.broken { border-color: rgba(245, 158, 11, 0.72); background: rgba(45, 29, 8, 0.45); }
-      .card-top { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+      .card:hover { border-color: rgba(56,189,248,0.45); background: rgba(20, 30, 50, 0.94); }
+      .card.has-code { border-left: 3px solid #38bdf8; }
+      .card.broken { border-color: rgba(245, 158, 11, 0.72); border-left: 3px solid #f59e0b; background: rgba(45, 29, 8, 0.45); }
+      .card-top {
+        display: flex; align-items: center; gap: 6px; font-size: 11px;
+        cursor: pointer;
+      }
       .role { font-weight: 800; color: #38bdf8; }
       .role.user { color: #a78bfa; }
-      .meta { color: #94a3b8; font-size: 10.5px; margin-left: auto; }
-      .snippet { font-size: 10.5px; color: #cbd5e1; line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+      .meta-badge {
+        margin-left: auto;
+        font-size: 10px;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: rgba(148,163,184,0.12);
+        border: 1px solid rgba(148,163,184,0.25);
+        color: #94a3b8;
+        white-space: nowrap;
+      }
+      .meta-badge.code {
+        background: rgba(14,165,233,0.16);
+        border-color: rgba(56,189,248,0.45);
+        color: #7dd3fc;
+      }
+      .snippet {
+        font-size: 10.5px; color: #cbd5e1; line-height: 1.35;
+        overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+        cursor: pointer;
+      }
       .chips { display: flex; flex-wrap: wrap; gap: 4px; }
       .chip {
         font-size: 10px; padding: 2px 6px; border-radius: 5px;
@@ -298,8 +573,29 @@ class AiStudioCompanion {
 
     this.pillEl = this._el('button', 'pill');
     this.pillEl.type = 'button';
-    this.pillEl.title = 'Open Luno AI Studio Companion (Zero-open Code Inspector & Lag Reducer)';
-    this.pillEl.onclick = () => this.toggleDrawer();
+    this.pillEl.title = 'AI Studio Companion — Hover for counts · Click to expand · Drag anywhere to move';
+    this._setEdgeClass(this._visualEdge);
+
+    this.moonEl = this._el('span', 'moon', '🌙');
+    this.pillLabelEl = this._el('span', 'pill-label');
+    this.pillTextEl = this._el('span', '', '0 replies · 0 blk');
+    this.pillBrokenEl = this._el('span', 'pill-broken', '');
+    this.pillBrokenEl.style.display = 'none';
+    this.pillLabelEl.append(this.pillTextEl, this.pillBrokenEl);
+
+    this.brokenDotEl = this._el('span', 'broken-dot');
+    this.pillEl.append(this.moonEl, this.pillLabelEl, this.brokenDotEl);
+
+    this._attachDrag(this.pillEl);
+    this.pillEl.addEventListener('click', (e) => {
+      if (this._suppressClick) {
+        this._suppressClick = false;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      this.toggleDrawer();
+    });
 
     this.drawerEl = this._el('div', 'drawer');
 
@@ -344,9 +640,99 @@ class AiStudioCompanion {
     (document.body || document.documentElement).appendChild(this.hostEl);
   }
 
+  _attachDrag(handle) {
+    let drag = null;
+
+    const onMove = (e) => {
+      if (!drag || !this.hostEl || !this.pillEl) return;
+      const dx = e.clientX - drag.sx;
+      const dy = e.clientY - drag.sy;
+      if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+      if (!drag.moved) {
+        drag.moved = true;
+        this._dragging = true;
+        this.pillEl.classList.add('dragging');
+        this.pillEl.style.width = `${Math.round(drag.pillW)}px`;
+        this.hostEl.style.left = `${Math.round(drag.origHostLeft)}px`;
+        this.hostEl.style.top = `${Math.round(drag.origHostTop)}px`;
+        this.hostEl.style.right = 'auto';
+        this.hostEl.style.bottom = 'auto';
+      }
+
+      const pad = 8;
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+      const hr = this.hostEl.getBoundingClientRect();
+      const nx = Math.max(pad, Math.min(vw - hr.width - pad, drag.origHostLeft + dx));
+      const ny = Math.max(pad, Math.min(vh - hr.height - pad, drag.origHostTop + dy));
+      this.hostEl.style.left = `${Math.round(nx)}px`;
+      this.hostEl.style.top = `${Math.round(ny)}px`;
+
+      const pr = this.pillEl.getBoundingClientRect();
+      const cx = pr.left + pr.width / 2;
+      const hyst = 24;
+      if (this._visualEdge === 'right' && cx < vw / 2 - hyst) {
+        this._flipMoonSide('left', true);
+      } else if (this._visualEdge === 'left' && cx > vw / 2 + hyst) {
+        this._flipMoonSide('right', true);
+      }
+    };
+
+    const onUp = () => {
+      if (!drag) return;
+      const didMove = drag.moved;
+      drag = null;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
+      this._dragging = false;
+      if (this.pillEl) {
+        this.pillEl.classList.remove('dragging');
+        this.pillEl.style.width = '';
+      }
+      if (didMove && this.pillEl && this.hostEl) {
+        this._suppressClick = true;
+        setTimeout(() => { this._suppressClick = false; }, 120);
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 800;
+        const pr = this.pillEl.getBoundingClientRect();
+        const cx = pr.left + pr.width / 2;
+        const cy = pr.top + pr.height / 2;
+        const hEdge = cx < vw / 2 ? 'left' : 'right';
+        const vEdge = cy < vh / 2 ? 'top' : 'bottom';
+        const hOffset = hEdge === 'left' ? Math.round(pr.left) : Math.round(vw - pr.right);
+        const vOffset = vEdge === 'top' ? Math.round(pr.top) : Math.round(vh - pr.bottom);
+        this._pos = { hEdge, hOffset, vEdge, vOffset };
+        this._savePos();
+        this._applyPos(true);
+      }
+    };
+
+    handle.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      const hr = this.hostEl.getBoundingClientRect();
+      const pr = this.pillEl.getBoundingClientRect();
+      drag = {
+        sx: e.clientX,
+        sy: e.clientY,
+        origHostLeft: hr.left,
+        origHostTop: hr.top,
+        pillW: pr.width,
+        moved: false
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+      window.addEventListener('blur', onUp);
+    });
+  }
+
   toggleDrawer(force = null) {
     this._open = force === null ? !this._open : Boolean(force);
     this.drawerEl?.classList.toggle('open', this._open);
+    this.pillEl?.classList.toggle('open', this._open);
+    this._applyPos(false);
     if (this._open) this.refresh();
   }
 
@@ -440,6 +826,7 @@ class AiStudioCompanion {
       const segments = this._collectTurnSegments(el);
       const analysis = AiStudioCompanion.stitchTurnSegments(segments);
       const totalLoc = analysis.blocks.reduce((sum, b) => sum + b.lines, 0);
+      const codeChars = analysis.blocks.reduce((sum, b) => sum + b.chars, 0);
 
       const clone = el.cloneNode(true);
       clone.querySelectorAll('ms-code-block, pre, ms-thought-chunk, ms-agent-activity-steps, .turn-footer, button, mat-icon').forEach(n => n.remove());
@@ -453,7 +840,9 @@ class AiStudioCompanion {
         role,
         prose,
         blockCount: analysis.blocks.length,
+        hasCode: analysis.blocks.length > 0 || analysis.containers.length > 0,
         totalLoc,
+        codeChars,
         isBroken: analysis.isBroken,
         containers: analysis.containers,
         stitched: analysis.stitched,
@@ -472,12 +861,15 @@ class AiStudioCompanion {
     const totalBlocks = turns.reduce((s, t) => s + t.blockCount, 0);
     const brokenCount = turns.filter(t => t.isBroken).length;
 
-    if (this.pillEl) {
-      this.pillEl.textContent = '';
-      this.pillEl.append(document.createTextNode(`🌙 ${modelTurns.length} replies · ${totalBlocks} blk`));
-      if (brokenCount > 0) {
-        this.pillEl.append(this._el('span', 'pill-broken', `🩹 ${brokenCount}`));
-      }
+    if (this.pillTextEl) {
+      this.pillTextEl.textContent = `${modelTurns.length} replies · ${totalBlocks} blk`;
+    }
+    if (this.pillBrokenEl) {
+      this.pillBrokenEl.textContent = `🩹 ${brokenCount}`;
+      this.pillBrokenEl.style.display = brokenCount > 0 ? 'inline-block' : 'none';
+    }
+    if (this.brokenDotEl) {
+      this.brokenDotEl.style.display = brokenCount > 0 ? 'block' : 'none';
     }
 
     if (this.tokenEl) {
@@ -600,17 +992,27 @@ class AiStudioCompanion {
     }
 
     for (const turn of filtered) {
-      const card = this._el('div', 'card' + (turn.isBroken ? ' broken' : ''));
+      const cls = 'card' + (turn.isBroken ? ' broken' : (turn.hasCode ? ' has-code' : ''));
+      const card = this._el('div', cls);
 
       const top = this._el('div', 'card-top');
+      top.title = 'Click to jump to this turn';
+      top.onclick = () => this._jumpToTurn(turn.el);
+
       const roleEl = this._el('span', 'role' + (turn.role === 'User' ? ' user' : ''), `${turn.role === 'User' ? '👤' : '🤖'} #${turn.num}`);
-      const metaTxt = turn.blockCount > 0 ? `${turn.blockCount} blk · ${turn.totalLoc} LOC` : 'prose only';
-      const metaEl = this._el('span', 'meta', metaTxt);
+      const badgeTxt = turn.blockCount > 0
+        ? `💻 ${turn.blockCount} blk · ${turn.totalLoc} LOC · ${AiStudioCompanion.formatSize(turn.codeChars)}`
+        : (turn.hasCode
+            ? '💻 Code detected'
+            : `📝 ${AiStudioCompanion.formatSize(turn.prose.length)}`);
+      const metaEl = this._el('span', 'meta-badge' + (turn.hasCode ? ' code' : ''), badgeTxt);
       top.append(roleEl, metaEl);
       card.append(top);
 
       if (turn.prose) {
-        card.append(this._el('div', 'snippet', turn.prose.slice(0, 140)));
+        const snip = this._el('div', 'snippet', turn.prose.slice(0, 140));
+        snip.onclick = () => this._jumpToTurn(turn.el);
+        card.append(snip);
       }
 
       if (turn.containers.length || turn.isBroken) {
